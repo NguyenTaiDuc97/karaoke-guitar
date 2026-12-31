@@ -689,8 +689,21 @@ function toggleLocalClock(forceRun?: boolean): void {
   }
 }
 
+const SAMPLE_TITLE = "Chiều Mưa Phố Vắng (Mẫu thử)";
+
+const isSampleLyrics = () => linkChordproInput.value.trim() === SAMPLE_CHORDPRO;
+
+/** Bỏ bài mẫu khi người dùng mở video thật, tránh tưởng đó là lời của video. */
+function clearSampleLyrics(): void {
+  if (!isSampleLyrics()) return;
+  linkChordproInput.value = "";
+  if (linkTitleInput.value === SAMPLE_TITLE) linkTitleInput.value = "";
+  syncParsedChordProFromTextarea();
+}
+
 function syncParsedChordProFromTextarea(): void {
   const raw = linkChordproInput.value;
+  $<HTMLDivElement>("sample-warn").classList.toggle("hidden", !isSampleLyrics());
   if (!raw.trim()) {
     linkTimedLines = [];
     nextLineCursor = 0;
@@ -986,6 +999,7 @@ async function handleLoadLink(): Promise<void> {
 
   if (res.kind === "youtube" && res.youtubeId) {
     ytPlayerWrap.classList.remove("hidden");
+    clearSampleLyrics();
     showBanner(infoBanner, res.messageVi);
 
     // Tự điền nhanh tên bài qua oEmbed chính thức của YouTube (nếu mạng cho phép)
@@ -1389,7 +1403,7 @@ linkUrlInput.addEventListener("keydown", (e) => {
 });
 btnFillSampleLyrics.addEventListener("click", () => {
   linkChordproInput.value = SAMPLE_CHORDPRO;
-  if (!linkTitleInput.value.trim()) linkTitleInput.value = "Chiều Mưa Phố Vắng (Mẫu thử)";
+  if (!linkTitleInput.value.trim()) linkTitleInput.value = SAMPLE_TITLE;
   syncParsedChordProFromTextarea();
 });
 
@@ -1654,7 +1668,7 @@ if (restored) {
 
 setupAutoLyrics({
   getPlayer: () => (ytController && ytController.isReady() ? ytController : null),
-  hasText: () => Boolean(linkChordproInput.value.trim()),
+  hasText: () => Boolean(linkChordproInput.value.trim()) && !isSampleLyrics(),
   decodeFile: decodeAudioFileTo44kStereo,
   openLinkTab: () => switchMode("link"),
   applyResult: (result) => {
