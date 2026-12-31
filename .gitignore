@@ -1,0 +1,78 @@
+# Môi trường Python & hệ thống
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# File nhạc & MIDI (bản quyền / dữ liệu người dùng)
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.ogg
+*.aac
+*.wma
+*.opus
+*.mid
+*.midi
+
+# File video
+*.mp4
+*.mkv
+*.mov
+*.avi
+*.webm
+
+# Lời bài hát & phụ đề
+*.lrc
+*.srt
+*.ass
+lyrics/
+*lyrics*.txt
+loi_*.txt
+
+# Thư mục bài hát đã làm & dữ liệu tạm
+songs/
+projects/
+output/
+outputs/
+separated/
+work/
+tmp/
+temp/
+
+# Model AI, bộ tiếng (soundfont) & bộ nhớ đệm
+models/
+checkpoints/
+soundfonts/
+*.pt
+*.pth
+*.th
+*.bin
+*.onnx
+*.safetensors
+*.sf2
+*.sf3
+.cache/
+.hf_cache/
+
+# Khóa API, chứng chỉ & biến môi trường
+.env
+.env.*
+!.env.example
+secrets/
+client_secret*.json
+credentials*.json
+token*.json
+*.key
+*.pem
+*.p12
