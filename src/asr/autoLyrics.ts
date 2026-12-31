@@ -344,6 +344,8 @@ function fillTimeGaps(times: Array<AudioSpan | null>, lower: number, upper: numb
   return times as AudioSpan[];
 }
 
+const bareWord = (s: string) => matchKey(s).normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+
 /**
  * PhoWhisper cho chữ đúng hơn nhưng không có mốc từng chữ: mượn mốc từ lượt nghe của
  * Whisper (`reference`) trong cùng khúc âm thanh `span`.
@@ -353,26 +355,43 @@ export function timeWordsFromReference(
   reference: Array<{ text: string; start: number; end: number }>,
   span: AudioSpan,
 ): RecognizedWord[] {
+  if (words.length === 0) return [];
   const clamp = (t: number) => Math.min(span.end, Math.max(span.start, t));
+  const evenSpread = () => {
+    const step = (span.end - span.start) / words.length;
+    return words.map((w, i) => ({
+      ...w,
+      start: round3(span.start + i * step),
+      end: round3(span.start + (i + 1) * step),
+    }));
+  };
+
   const { pairs } = alignTokens(
     reference.map((r) => r.text),
     words.map((w) => w.text),
   );
   let floor = span.start;
-  const known = pairs.map((ref) => {
+  let validCount = 0;
+  let minT = Number.POSITIVE_INFINITY;
+  let maxT = Number.NEGATIVE_INFINITY;
+  const known = pairs.map((ref, idx) => {
     if (ref === null) return null;
+    if (bareWord(reference[ref].text) !== bareWord(words[idx].text)) return null;
     const start = Math.max(floor, clamp(reference[ref].start));
     const end = Math.max(start + 0.05, clamp(reference[ref].end));
     floor = start + 0.05;
+    validCount++;
+    if (start < minT) minT = start;
+    if (end > maxT) maxT = end;
     return { start, end };
   });
-  // Không ghép được chữ nào -> chia đều cả khúc
-  const times = known.every((t) => !t)
-    ? words.map((_, i) => {
-        const step = (span.end - span.start) / words.length;
-        return { start: span.start + i * step, end: span.start + (i + 1) * step };
-      })
-    : fillTimeGaps(known, span.start, span.end);
+
+  // Nếu quá ít chữ khớp hoặc mốc Whisper bị dồn cục vào < 25% độ dài khúc -> chia đều cả khúc
+  const spanLen = Math.max(0.1, span.end - span.start);
+  const clustered = words.length >= 4 && (validCount < 2 || maxT - minT < spanLen * 0.25);
+  if (validCount === 0 || clustered) return evenSpread();
+
+  const times = fillTimeGaps(known, span.start, span.end);
   return words.map((w, i) => ({ ...w, ...times[i] }));
 }
 

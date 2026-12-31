@@ -83,6 +83,17 @@ describe("Tự lấy lời", () => {
     expect(out.every((x) => x.start >= 10 && x.end <= 14.001)).toBe(true);
     const even = timeWordsFromReference(text, [], { start: 0, end: 5 });
     expect(even.map((x) => x.start)).toEqual([0, 1, 2, 3, 4]);
+    // Mốc Whisper bị dồn cục ở cuối khúc -> phải chia đều cả khúc thay vì ép cả bài vào 0.5 giây
+    const clustered = timeWordsFromReference(
+      text,
+      [
+        { text: "chiều", start: 14.3, end: 14.4 },
+        { text: "nay", start: 14.4, end: 14.5 },
+      ],
+      { start: 0, end: 15 },
+    );
+    expect(clustered[0].start).toBe(0);
+    expect(clustered[clustered.length - 1].end).toBe(15);
   });
 
   it("viết hoa chữ đầu câu", () => {
