@@ -112,21 +112,31 @@ export class YouTubeEmbedController {
     }
 
     this.hostEl.innerHTML = "";
-    const mount = document.createElement("div");
-    mount.id = `yt-embed-${Date.now()}`;
-    this.hostEl.appendChild(mount);
+    const iframeId = `yt-embed-${Date.now()}`;
+    const iframe = document.createElement("iframe");
+    iframe.id = iframeId;
+    iframe.title = "YouTube video player";
+    // Quan trọng: thuộc tính credentialless cho phép nhúng YouTube hợp lệ trong trang đã bật COOP/COEP trên GitHub Pages
+    iframe.setAttribute("credentialless", "");
+    iframe.setAttribute(
+      "allow",
+      "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share",
+    );
+    iframe.setAttribute("allowfullscreen", "true");
+    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+    const params = new URLSearchParams({
+      enablejsapi: "1",
+      playsinline: "1",
+      rel: "0",
+      modestbranding: "1",
+      origin: window.location.origin,
+    });
+    iframe.src = `https://www.youtube.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
+    this.hostEl.appendChild(iframe);
 
     await new Promise<void>((resolve, reject) => {
-      this.player = new YT.Player(mount, {
+      this.player = new YT.Player(iframeId, {
         videoId,
-        width: "100%",
-        height: "100%",
-        playerVars: {
-          playsinline: 1, // Bắt buộc để phát gọn ngay trong khung trên điện thoại iOS/Android
-          rel: 0,
-          modestbranding: 1,
-          origin: window.location.origin,
-        },
         events: {
           onReady: () => {
             this.ready = true;
@@ -141,7 +151,8 @@ export class YouTubeEmbedController {
             const code = ev.data;
             let msg = `Trình phát YouTube báo lỗi (mã ${code}).`;
             if (code === 101 || code === 150) {
-              msg = "Chủ kênh YouTube tắt chế độ phát nhúng cho video này. Bạn vẫn có thể gõ nhịp bằng đồng hồ bấm giờ hoặc dùng link khác.";
+              msg =
+                "Chủ kênh YouTube tắt chế độ phát nhúng cho video này. Bạn vẫn có thể gõ nhịp bằng đồng hồ bấm giờ hoặc dùng link khác.";
             } else if (code === 100) {
               msg = "Không tìm thấy video YouTube này hoặc video đang ở chế độ riêng tư.";
             }
@@ -149,7 +160,6 @@ export class YouTubeEmbedController {
           },
         },
       });
-      // Đề phòng iframe lỗi mạng
       window.setTimeout(() => {
         if (!this.ready) reject(new Error("Trình phát YouTube phản hồi quá chậm."));
       }, 15000);
