@@ -18,5 +18,9 @@ soundfile==0.12.1
 audioread==3.0.1
 mido==1.3.3
 
+# Giai đoạn 2: nhận diện mốc thời gian lời & xử lý ảnh nền video
+faster-whisper==1.1.1
+pillow==11.1.0
+
 # Kiểm thử tự động
 pytest==8.3.4

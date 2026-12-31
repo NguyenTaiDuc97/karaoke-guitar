@@ -1,4 +1,4 @@
-"""Quản lý thư mục từng bài hát: lưu kết quả phân tích, chỉ chạy lại từ bước guitar khi sửa hợp âm."""
+"""Quản lý thư mục từng bài hát: lưu mốc tiến độ từng bước, dựng lại guitar hoặc video không tách nhạc lại."""
 
 from __future__ import annotations
 
@@ -10,9 +10,12 @@ from typing import Any
 
 from karaoke_guitar.analyzer import SongAnalysis, analyze_accompaniment
 from karaoke_guitar.config import GM_ACOUSTIC_STEEL, PROJECTS_DIR
+from karaoke_guitar.lyrics import LyricsResult, extract_or_align_lyrics
 from karaoke_guitar.midi_guitar import MeasureChord, build_guitar_midi
 from karaoke_guitar.separator import separate_vocals
+from karaoke_guitar.subtitles import build_ass_subtitles
 from karaoke_guitar.synth import create_comparison_wav, render_midi_to_wav
+from karaoke_guitar.video import prepare_background_image, render_karaoke_video
 from karaoke_guitar.voicings import transpose_chord
 
 
@@ -28,10 +31,13 @@ def save_song_data(
     transpose_semitones: int = 0,
     rights_confirmed: bool = False,
     title: str = "",
+    author: str = "",
+    steps_completed: list[str] | None = None,
 ) -> Path:
     """Lưu toàn bộ dữ liệu phân tích và bảng hợp âm vào `song_data.json`."""
     payload: dict[str, Any] = {
         "title": title or project_dir.name,
+        "author": author,
         "rights_confirmed": rights_confirmed,
         "tempo_bpm": analysis.tempo_bpm,
         "time_signature": analysis.time_signature,
@@ -42,6 +48,7 @@ def save_song_data(
         "transpose_semitones": transpose_semitones,
         "beat_times": analysis.beat_times,
         "measures": [asdict(m) for m in analysis.measures],
+        "steps_completed": steps_completed or ["separate", "analyze"],
     }
     data_path = project_dir / "song_data.json"
     data_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -53,6 +60,31 @@ def load_song_data(project_dir: Path) -> dict[str, Any]:
     if not data_path.is_file():
         raise FileNotFoundError(f"Không tìm thấy dữ liệu bài hát tại: {data_path}")
     return json.loads(data_path.read_text(encoding="utf-8"))
+
+
+def save_lyrics_data(project_dir: Path, lyrics_result: LyricsResult) -> Path:
+    """Lưu kết quả khớp lời / tự ghi lời vào `lyrics.json`."""
+    path = project_dir / "lyrics.json"
+    path.write_text(json.dumps(lyrics_result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def load_lyrics_data(project_dir: Path) -> LyricsResult:
+    path = project_dir / "lyrics.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Không tìm thấy dữ liệu lời bài hát tại: {path}")
+    return LyricsResult.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _mark_step_done(project_dir: Path, step_name: str) -> None:
+    data = load_song_data(project_dir)
+    steps = list(data.get("steps_completed", []))
+    if step_name not in steps:
+        steps.append(step_name)
+    data["steps_completed"] = steps
+    (project_dir / "song_data.json").write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
 
 def write_chords_summary(
@@ -117,6 +149,7 @@ def render_guitar_only(
         midi_path=midi_path,
         output_wav=guitar_wav,
         soundfont_path=soundfont_path,
+        max_duration_sec=float(data.get("duration_sec", 0.0)) or None,
     )
     chords_txt = write_chords_summary(
         project_dir=proj,
@@ -125,6 +158,7 @@ def render_guitar_only(
         key=str(data["key"]),
         transpose_semitones=semi,
     )
+    _mark_step_done(proj, "guitar")
 
     outputs = {
         "project_dir": proj,
@@ -141,6 +175,63 @@ def render_guitar_only(
     return outputs
 
 
+def render_video_only(
+    project_dir: str | Path,
+    title: str | None = None,
+    author: str | None = None,
+    background_image: str | Path | None = None,
+) -> dict[str, Any]:
+    """Dựng lại phụ đề ASS và video karaoke MP4 từ `song_data.json`, `lyrics.json` và `guitar.wav`."""
+    proj = Path(project_dir).resolve()
+    data = load_song_data(proj)
+    lyrics = load_lyrics_data(proj)
+
+    guitar_wav = proj / "guitar.wav"
+    if not guitar_wav.is_file():
+        raise FileNotFoundError(f"Chưa có file guitar.wav tại {guitar_wav}. Hãy chạy bước tạo guitar trước.")
+
+    final_title = title if (title is not None and title.strip()) else str(data.get("title", proj.name))
+    final_author = author if author is not None else str(data.get("author", ""))
+    data["title"] = final_title
+    data["author"] = final_author
+    (proj / "song_data.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    bg_png = proj / "background.png"
+    if background_image is not None or not bg_png.is_file():
+        prepare_background_image(background_image, bg_png)
+
+    ass_path = proj / "subtitles.ass"
+    build_ass_subtitles(
+        lines=lyrics.lines,
+        output_ass_path=ass_path,
+        title=final_title,
+        author=final_author,
+        key=str(data.get("key", "C")),
+        transpose_semitones=int(data.get("transpose_semitones", 0)),
+        tempo_bpm=float(data.get("tempo_bpm", 84.0)),
+        duration_sec=float(data.get("duration_sec", 60.0)),
+    )
+
+    video_mp4 = proj / "karaoke.mp4"
+    video_info = render_karaoke_video(
+        guitar_wav=guitar_wav,
+        ass_path=ass_path,
+        background_png=bg_png,
+        output_mp4=video_mp4,
+    )
+    _mark_step_done(proj, "video")
+
+    return {
+        "project_dir": proj,
+        "subtitles_ass": ass_path,
+        "background_png": bg_png,
+        "video_mp4": video_mp4,
+        "measured_lufs": video_info["measured_lufs"],
+        "resolution": video_info["resolution"],
+        "fps": video_info["fps"],
+    }
+
+
 def run_stage1_pipeline(
     input_audio: str | Path,
     project_dir: str | Path | None = None,
@@ -150,6 +241,8 @@ def run_stage1_pipeline(
     prefer_cpu: bool = False,
     force_separate: bool = False,
     program: int = GM_ACOUSTIC_STEEL,
+    title: str = "",
+    author: str = "",
 ) -> tuple[SongAnalysis, dict[str, Path]]:
     """Chạy trọn quy trình Giai đoạn 1: tách giọng -> dò nhịp/tông/hợp âm -> tạo guitar.wav & compare.wav."""
     if not rights_confirmed:
@@ -178,7 +271,9 @@ def run_stage1_pipeline(
         analysis=analysis,
         transpose_semitones=transpose_semitones,
         rights_confirmed=rights_confirmed,
-        title=src.stem,
+        title=title or src.stem,
+        author=author,
+        steps_completed=["separate", "analyze"],
     )
     outputs = render_guitar_only(
         project_dir=proj,
@@ -187,3 +282,66 @@ def run_stage1_pipeline(
         program=program,
     )
     return analysis, outputs
+
+
+def run_stage2_pipeline(
+    input_audio: str | Path,
+    lyrics_text: str | None = None,
+    title: str = "",
+    author: str = "",
+    background_image: str | Path | None = None,
+    project_dir: str | Path | None = None,
+    transpose_semitones: int = 0,
+    rights_confirmed: bool = False,
+    soundfont_path: str | Path | None = None,
+    whisper_model: str = "small",
+    prefer_cpu: bool = False,
+    force_separate: bool = False,
+    program: int = GM_ACOUSTIC_STEEL,
+) -> dict[str, Any]:
+    """Chạy trọn quy trình Giai đoạn 1 + 2: nhạc vào -> guitar.wav -> khớp/tự ghi lời -> video karaoke MP4."""
+    analysis, stage1_out = run_stage1_pipeline(
+        input_audio=input_audio,
+        project_dir=project_dir,
+        transpose_semitones=transpose_semitones,
+        rights_confirmed=rights_confirmed,
+        soundfont_path=soundfont_path,
+        prefer_cpu=prefer_cpu,
+        force_separate=force_separate,
+        program=program,
+        title=title,
+        author=author,
+    )
+    proj = stage1_out["project_dir"]
+    vocals_wav = proj / "stems" / "vocals.wav"
+
+    lyrics_res = extract_or_align_lyrics(
+        vocals_wav=vocals_wav,
+        audio_duration=analysis.duration_sec,
+        user_lyrics_text=lyrics_text,
+        model_size=whisper_model,
+        prefer_cpu=prefer_cpu,
+    )
+    lyrics_json = save_lyrics_data(proj, lyrics_res)
+    _mark_step_done(proj, "lyrics")
+
+    video_out = render_video_only(
+        project_dir=proj,
+        title=title or Path(input_audio).stem,
+        author=author,
+        background_image=background_image,
+    )
+
+    return {
+        "analysis": analysis,
+        "lyrics": lyrics_res,
+        "project_dir": proj,
+        "guitar_wav": stage1_out["guitar_wav"],
+        "compare_wav": stage1_out.get("compare_wav"),
+        "chords_txt": stage1_out["chords_txt"],
+        "lyrics_json": lyrics_json,
+        "subtitles_ass": video_out["subtitles_ass"],
+        "background_png": video_out["background_png"],
+        "video_mp4": video_out["video_mp4"],
+        "measured_lufs": video_out["measured_lufs"],
+    }

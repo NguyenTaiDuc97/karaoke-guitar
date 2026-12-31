@@ -13,7 +13,7 @@ if not exist ".venv\Scripts\python.exe" (
 set "VENV_PY=.venv\Scripts\python.exe"
 
 echo ============================================================
-echo   KARAOKE GUITAR - GIAI DOAN 1 ^(KIEM TRA NHAC ^& GUITAR^)
+echo   KARAOKE GUITAR - GIAI DOAN 2 ^(XUAT VIDEO KARAOKE MP4^)
 echo ============================================================
 echo.
 "%VENV_PY%" -m karaoke_guitar check
@@ -38,12 +38,23 @@ if /I not "%CONFIRM%"=="CO" (
 )
 
 echo.
+echo Keo tha file loi bai hat ^(.txt^) - DE TRONG neu muon app tu nghe va ghi loi:
+set /p LYRICS_PATH=Duong dan file loi ^(khong bat buoc^): 
+set LYRICS_PATH=%LYRICS_PATH:"=%
+
+echo.
+set /p SONG_TITLE=Ten bai hat ^(de trong = lay ten file^): 
+set /p SONG_AUTHOR=Ten tac gia ^(khong bat buoc^): 
 set /p TRANSPOSE=Doi tong ^(-6 den +6, de trong = 0^): 
 if "%TRANSPOSE%"=="" set TRANSPOSE=0
 
 echo.
-echo Dang xu ly bai hat... Vui long doi.
-"%VENV_PY%" -m karaoke_guitar analyze "%AUDIO_PATH%" --transpose %TRANSPOSE% --confirm-rights
+echo Dang xu ly tron luong tu nhac ra video karaoke guitar... Vui long doi.
+if "%LYRICS_PATH%"=="" (
+    "%VENV_PY%" -m karaoke_guitar build "%AUDIO_PATH%" --title "%SONG_TITLE%" --author "%SONG_AUTHOR%" --transpose %TRANSPOSE% --confirm-rights
+) else (
+    "%VENV_PY%" -m karaoke_guitar build "%AUDIO_PATH%" --lyrics "%LYRICS_PATH%" --title "%SONG_TITLE%" --author "%SONG_AUTHOR%" --transpose %TRANSPOSE% --confirm-rights
+)
 
 echo.
 pause

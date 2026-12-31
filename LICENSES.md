@@ -22,6 +22,7 @@ Tất cả thư viện, mô hình AI, bộ tiếng (SoundFont) và phông chữ 
 | **NumPy / SciPy** | Tính toán tín hiệu số, giải thuật Viterbi | BSD-3-Clause | **Có** | Dùng thương mại tự do. |
 | **soundfile** | Đọc/ghi file âm thanh WAV | BSD-3-Clause | **Có** | Dùng thương mại tự do. |
 | **mido** | Tạo và xử lý file MIDI | MIT | **Có** | Dùng thương mại tự do. |
+| **Pillow** | Tạo ảnh nền mặc định và xử lý ảnh bìa video | MIT-CMU | **Có** | Giấy phép thoáng kiểu MIT, dùng thương mại tự do. |
 | **Gradio** (GĐ 3) | Giao diện web chạy trên localhost | Apache-2.0 | **Có** | Dùng thương mại tự do. |
 
 ## 3. Các lựa chọn đã loại bỏ (không dùng vì rủi ro bản quyền/thương mại)
