@@ -8,6 +8,7 @@ import {
   RecognizedWord,
   retimeEditedLines,
   splitWordsIntoLines,
+  timeWordsFromReference,
 } from "../../asr/autoLyrics";
 import { recordingToVideoTime } from "../../asr/autoLyricsUi";
 import { applyLineTiming, createInitialTimedLines, parseChordProLyrics } from "../chordProParser";
@@ -31,7 +32,7 @@ const sample = () =>
 describe("Tự lấy lời", () => {
   it("chia câu theo chỗ ngắt hơi và đánh dấu chữ chưa chắc", () => {
     const lines = sample();
-    expect(lines.map((l) => l.plainText)).toEqual(["Chiều nay mưa", "rơi trên phố"]);
+    expect(lines.map((l) => l.plainText)).toEqual(["Chiều nay mưa", "Rơi trên phố"]);
     expect(lines[0].words.map((x) => x.uncertain)).toEqual([false, false, true]);
     expect([lines[1].startSec, lines[1].endSec]).toEqual([3.2, 4.6]);
   });
@@ -68,6 +69,26 @@ describe("Tự lấy lời", () => {
     expect(conf).toEqual([0.4, 0.8]);
   });
 
+  it("mượn mốc thời gian của Whisper cho chữ PhoWhisper ghi", () => {
+    const text = ["chiều", "nay", "mưa", "rơi", "nhẹ"].map((t) => ({ text: t, confidence: 0.9 }));
+    const ref = [
+      { text: "Chiều", start: 10.2, end: 10.6 },
+      { text: "này", start: 10.7, end: 11 }, // nghe sai chữ vẫn lấy được mốc
+      { text: "rơi", start: 12, end: 12.4 }, // thiếu chữ "mưa"
+    ];
+    const out = timeWordsFromReference(text, ref, { start: 10, end: 14 });
+    expect(out.map((x) => x.text)).toEqual(["chiều", "nay", "mưa", "rơi", "nhẹ"]);
+    expect([out[0].start, out[1].start, out[3].start]).toEqual([10.2, 10.7, 12]);
+    expect(out.every((x, i) => i === 0 || x.start >= out[i - 1].start)).toBe(true);
+    expect(out.every((x) => x.start >= 10 && x.end <= 14.001)).toBe(true);
+    const even = timeWordsFromReference(text, [], { start: 0, end: 5 });
+    expect(even.map((x) => x.start)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("viết hoa chữ đầu câu", () => {
+    expect(buildTimedLines([[w("đêm", 0, 1), w("nay", 1, 2)]])[0].plainText).toBe("Đêm nay");
+  });
+
   it("sửa chữ vẫn giữ mốc thời gian, lời khác hẳn thì bỏ mốc", () => {
     const old = sample();
     const next = retimeEditedLines(old, parsed("Chiều nay nắng\nrơi trên con phố"))!;
@@ -89,7 +110,7 @@ describe("Tự lấy lời", () => {
       beatChords: ["C", "C", "C", "Am", "F", "F"],
     } as SongAnalysis;
     const lines = attachDetectedChords(sample(), analysis);
-    expect(linesToChordPro(lines)).toBe("[C]Chiều nay mưa\n[Am]rơi trên [F]phố");
+    expect(linesToChordPro(lines)).toBe("[C]Chiều nay mưa\n[Am]Rơi trên [F]phố");
   });
 
   it("đổi mốc bản thu sang mốc video, kể cả khi video bắt đầu trễ", () => {

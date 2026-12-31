@@ -16,10 +16,10 @@
    - **Tab "Đưa file nhạc":** đưa file `MP3/WAV/M4A/OGG` bằng kéo thả, chọn file, `Ctrl+V`, hoặc bấm *"Chạy nhạc thử tự tạo"*. Tích xác nhận bản quyền và bấm **Bắt đầu**.
    - **Tab "Làm từ link (không cần file nhạc)":**
      - **🎤 Tự lấy lời** (mục 2), không phải gõ hay dán:
-       - *Từ file nhạc* (file bạn có quyền dùng): tách giọng → Whisper tiếng Việt ghi lời → dò hợp âm, tông, BPM từ file và gắn vào đúng chữ.
+       - *Từ file nhạc* (file bạn có quyền dùng): tách giọng → PhoWhisper tiếng Việt ghi lời → dò hợp âm, tông, BPM từ file và gắn vào đúng chữ.
        - *Hát theo*: **đeo tai nghe**, app chỉ thu micro trong lúc video YouTube phát trong khung chính thức (hoặc theo đồng hồ app) rồi ghi lời. Không thu âm thanh của video.
        - Lời, chỗ ngắt câu và mốc từng chữ được điền sẵn (mục 3); chữ chưa chắc tô vàng, chạm để sửa. Không lấy lời từ web.
-       - Model tải 1 lần: base ~77 MB, small ~242 MB (tách giọng thêm ~88–172 MB). Đo trên giọng đọc tiếng Việt (chưa đo trên giọng hát): small đúng khoảng 77% số chữ, base khoảng 60%.
+       - Model tải 1 lần: PhoWhisper vừa ~115 MB (mặc định trên điện thoại), lớn ~280 MB, đã gồm Whisper tiny để lấy mốc từng chữ (tách giọng thêm ~88–172 MB). Đo trên giọng đọc tiếng Việt (chưa đo trên giọng hát): bản vừa đúng khoảng 80% số chữ, bản lớn khoảng 87%.
      - Dán link YouTube (phát nhúng chính thức, không che/ẩn) hoặc link tải file trực tiếp (link Zing MP3 / Spotify / NhacCuaTui sẽ bị từ chối rõ ràng).
      - Dán lời có hợp âm dạng `[Am]lời [F]bài hát`, chọn tông/nhịp.
      - Bấm nút lớn **Gõ nhịp** theo phách để tính tốc độ BPM, bấm **Câu tiếp** mỗi khi bắt đầu câu hát (có nút **Lùi 5 giây** và **Làm lại câu vừa rồi**).

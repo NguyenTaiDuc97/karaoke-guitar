@@ -200,13 +200,14 @@ export function splitWordsIntoLines(
 
 const round3 = (x: number) => Math.round(x * 1000) / 1000;
 
-export function buildTimedLines(lines: RecognizedWord[][]): TimedLyricLine[] {
+export function buildTimedLines(lines: RecognizedWord[][], uncertainBelow = UNCERTAIN_BELOW): TimedLyricLine[] {
   return lines.map((line, lineIndex) => {
-    const words: TimedLyricWord[] = line.map((w) => ({
-      text: w.text,
+    const words: TimedLyricWord[] = line.map((w, i) => ({
+      // Viết hoa chữ đầu câu (PhoWhisper thường ghi toàn chữ thường)
+      text: i === 0 ? w.text.charAt(0).toLocaleUpperCase("vi") + w.text.slice(1) : w.text,
       start: round3(w.start),
       end: round3(Math.max(w.end, w.start + 0.05)),
-      uncertain: w.confidence < UNCERTAIN_BELOW,
+      uncertain: w.confidence < uncertainBelow,
     }));
     return {
       lineIndex,
@@ -282,6 +283,100 @@ export function linesToChordPro(lines: TimedLyricLine[]): string {
 const matchKey = (s: string) => s.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 /**
+ * Ghép hai dãy chữ theo khoảng cách sửa đổi (Levenshtein).
+ * Với mỗi chữ của `next`, trả về chữ tương ứng bên `prev` (hoặc null nếu là chữ thêm mới).
+ */
+function alignTokens(prev: string[], next: string[]): { pairs: Array<number | null>; matched: number } {
+  const ka = prev.map(matchKey);
+  const kb = next.map(matchKey);
+  // Chỉ khác dấu ("này"/"nay") thì coi là gần giống, để ghép đúng cặp
+  const bare = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+  const ba = ka.map(bare);
+  const bb = kb.map(bare);
+  const cost = (i: number, j: number) => (ka[i] === kb[j] ? 0 : ba[i] === bb[j] ? 0.5 : 1.2);
+  const w = kb.length + 1;
+  const dp = new Float64Array((ka.length + 1) * w);
+  for (let i = 0; i <= ka.length; i++) dp[i * w] = i;
+  for (let j = 0; j <= kb.length; j++) dp[j] = j;
+  for (let i = 1; i <= ka.length; i++) {
+    for (let j = 1; j <= kb.length; j++) {
+      const sub = dp[(i - 1) * w + j - 1] + cost(i - 1, j - 1);
+      dp[i * w + j] = Math.min(sub, dp[(i - 1) * w + j] + 1, dp[i * w + j - 1] + 1);
+    }
+  }
+
+  const pairs: Array<number | null> = new Array(kb.length).fill(null);
+  let matched = 0;
+  let i = ka.length;
+  let j = kb.length;
+  while (i > 0 && j > 0) {
+    const same = ka[i - 1] === kb[j - 1];
+    if (dp[i * w + j] === dp[(i - 1) * w + j - 1] + cost(i - 1, j - 1)) {
+      pairs[j - 1] = i - 1;
+      if (same) matched++;
+      i--;
+      j--;
+    } else if (dp[i * w + j] === dp[(i - 1) * w + j] + 1) {
+      i--;
+    } else {
+      j--;
+    }
+  }
+  return { pairs, matched };
+}
+
+/** Điền mốc cho những chữ chưa có: chia đều vào khoảng trống giữa hai chữ đã có mốc. */
+function fillTimeGaps(times: Array<AudioSpan | null>, lower: number, upper: number | null): AudioSpan[] {
+  for (let k = 0; k < times.length; k++) {
+    if (times[k]) continue;
+    let end = k;
+    while (end < times.length && !times[end]) end++;
+    const count = end - k;
+    const next = end < times.length ? times[end]!.start : upper;
+    const from = k > 0 ? times[k - 1]!.end : Math.max(lower, (next ?? lower) - 0.3 * count);
+    const to = Math.max(from, next ?? from + 0.3 * count);
+    const step = (to - from) / count;
+    for (let m = k; m < end; m++) {
+      times[m] = { start: round3(from + (m - k) * step), end: round3(from + (m - k + 1) * step) };
+    }
+    k = end - 1;
+  }
+  return times as AudioSpan[];
+}
+
+/**
+ * PhoWhisper cho chữ đúng hơn nhưng không có mốc từng chữ: mượn mốc từ lượt nghe của
+ * Whisper (`reference`) trong cùng khúc âm thanh `span`.
+ */
+export function timeWordsFromReference(
+  words: Array<{ text: string; confidence: number }>,
+  reference: Array<{ text: string; start: number; end: number }>,
+  span: AudioSpan,
+): RecognizedWord[] {
+  const clamp = (t: number) => Math.min(span.end, Math.max(span.start, t));
+  const { pairs } = alignTokens(
+    reference.map((r) => r.text),
+    words.map((w) => w.text),
+  );
+  let floor = span.start;
+  const known = pairs.map((ref) => {
+    if (ref === null) return null;
+    const start = Math.max(floor, clamp(reference[ref].start));
+    const end = Math.max(start + 0.05, clamp(reference[ref].end));
+    floor = start + 0.05;
+    return { start, end };
+  });
+  // Không ghép được chữ nào -> chia đều cả khúc
+  const times = known.every((t) => !t)
+    ? words.map((_, i) => {
+        const step = (span.end - span.start) / words.length;
+        return { start: span.start + i * step, end: span.start + (i + 1) * step };
+      })
+    : fillTimeGaps(known, span.start, span.end);
+  return words.map((w, i) => ({ ...w, ...times[i] }));
+}
+
+/**
  * Người dùng sửa ô lời -> ghép chữ mới với chữ cũ để giữ nguyên mốc thời gian.
  * Trả về null nếu lời mới gần như khác hẳn (khi đó mốc cũ không còn đúng).
  */
@@ -293,62 +388,29 @@ export function retimeEditedLines(
   const b = newLines.flatMap((l) => l.words);
   if (a.length === 0 || b.length === 0 || a.length * b.length > 4_000_000) return null;
 
-  // Khoảng cách sửa đổi (Levenshtein) theo từng chữ
-  const w = b.length + 1;
-  const dp = new Float64Array((a.length + 1) * w);
-  for (let i = 0; i <= a.length; i++) dp[i * w] = i;
-  for (let j = 0; j <= b.length; j++) dp[j] = j;
-  const ka = a.map((x) => matchKey(x.text));
-  const kb = b.map((x) => matchKey(x.text));
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const sub = dp[(i - 1) * w + j - 1] + (ka[i - 1] === kb[j - 1] ? 0 : 1.2);
-      dp[i * w + j] = Math.min(sub, dp[(i - 1) * w + j] + 1, dp[i * w + j - 1] + 1);
-    }
-  }
-
-  const timed: Array<TimedLyricWord | null> = new Array(b.length).fill(null);
-  let matched = 0;
-  let i = a.length;
-  let j = b.length;
-  while (i > 0 && j > 0) {
-    const same = ka[i - 1] === kb[j - 1];
-    if (dp[i * w + j] === dp[(i - 1) * w + j - 1] + (same ? 0 : 1.2)) {
-      const unchanged = a[i - 1].text === b[j - 1].text;
-      timed[j - 1] = {
-        text: b[j - 1].text,
-        start: a[i - 1].start,
-        end: a[i - 1].end,
-        uncertain: unchanged ? a[i - 1].uncertain : false,
-      };
-      if (same) matched++;
-      i--;
-      j--;
-    } else if (dp[i * w + j] === dp[(i - 1) * w + j] + 1) {
-      i--;
-    } else {
-      j--;
-    }
-  }
+  const { pairs, matched } = alignTokens(
+    a.map((x) => x.text),
+    b.map((x) => x.text),
+  );
   if (matched < Math.min(a.length, b.length) * 0.4) return null;
 
-  // Chữ mới thêm: chia đều vào khoảng trống giữa hai chữ có mốc
-  for (let k = 0; k < timed.length; k++) {
-    if (timed[k]) continue;
-    let end = k;
-    while (end < timed.length && !timed[end]) end++;
-    const from = k > 0 ? timed[k - 1]!.end : Math.max(0, (timed[end]?.start ?? 0) - 0.3 * (end - k));
-    const to = end < timed.length ? Math.max(from, timed[end]!.start) : from + 0.3 * (end - k);
-    const step = (to - from) / (end - k);
-    for (let m = k; m < end; m++) {
-      timed[m] = { text: b[m].text, start: round3(from + (m - k) * step), end: round3(from + (m - k + 1) * step) };
-    }
-    k = end - 1;
-  }
+  const times = fillTimeGaps(
+    pairs.map((i) => (i === null ? null : { start: a[i].start, end: a[i].end })),
+    0,
+    null,
+  );
+  const timed: TimedLyricWord[] = b.map((word, j) => {
+    const i = pairs[j];
+    return {
+      text: word.text,
+      ...times[j],
+      uncertain: i !== null && a[i].text === word.text ? a[i].uncertain : false,
+    };
+  });
 
   let cursor = 0;
   return newLines.map((line) => {
-    const words = timed.slice(cursor, cursor + line.words.length) as TimedLyricWord[];
+    const words = timed.slice(cursor, cursor + line.words.length);
     cursor += line.words.length;
     if (words.length === 0) return line;
     return { ...line, words, startSec: words[0].start, endSec: words[words.length - 1].end, measured: true };

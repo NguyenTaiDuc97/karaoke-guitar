@@ -13,17 +13,25 @@ import {
 import {
   ASR_SAMPLE_RATE,
   assignWordConfidence,
+  AudioSpan,
   findSilences,
   findVoicedChunks,
   isHallucinatedText,
   RecognizedWord,
   splitWordsIntoLines,
+  timeWordsFromReference,
 } from "../asr/autoLyrics";
+
+export interface AsrModel {
+  id: string;
+  revision: string; // Ghim phiên bản để model trên Hugging Face đổi cũng không ảnh hưởng
+  dtype: Record<string, string>;
+}
 
 export interface WhisperRequest {
   baseUrl: string;
-  modelId: string;
-  dtype: Record<string, string>;
+  text: AsrModel; // model ghi chữ
+  timing: AsrModel | null; // model lấy mốc từng chữ (khi model ghi chữ không có mốc)
   audio: Float32Array; // đơn kênh 16 kHz
 }
 
@@ -51,6 +59,72 @@ class ConfidenceRecorder extends LogitsProcessor {
 
 const post = (msg: WhisperMessage) => self.postMessage(msg);
 
+/** Tải model, báo tổng dung lượng và tiến độ. */
+async function loadAsr(model: AsrModel) {
+  const files = new Map<string, { loaded: number; total: number }>();
+  return pipeline("automatic-speech-recognition", model.id, {
+    device: "wasm",
+    revision: model.revision,
+    dtype: model.dtype as never,
+    progress_callback: (p: { status: string; file?: string; loaded?: number; total?: number }) => {
+      if (p.status !== "progress" || !p.file || !p.total) return;
+      files.set(p.file, { loaded: p.loaded ?? 0, total: p.total });
+      let loaded = 0;
+      let total = 0;
+      for (const f of files.values()) {
+        loaded += f.loaded;
+        total += f.total;
+      }
+      post({ type: "download", loadedMb: loaded / 1048576, totalMb: total / 1048576 });
+    },
+  });
+}
+
+type Asr = Awaited<ReturnType<typeof loadAsr>>;
+type TimedChunk = { text: string; timestamp: [number, number | null] };
+
+const cleanWord = (s: string) => s.normalize("NFC").replace(/[[\]]/g, "").trim();
+const isWord = (s: string) => /[\p{L}\p{N}]/u.test(s);
+
+/** Ghi chữ một khúc, kèm độ chắc từng chữ (và mốc thời gian nếu model có). */
+async function recognize(asr: Asr, audio: Float32Array, withTimestamps: boolean) {
+  const recorder = new ConfidenceRecorder();
+  const processors = new LogitsProcessorList();
+  processors.push(recorder);
+  const out = (await asr(audio, {
+    language: "vietnamese",
+    task: "transcribe",
+    return_timestamps: withTimestamps ? "word" : false,
+    max_new_tokens: 224,
+    logits_processor: processors,
+  } as never)) as { text: string; chunks?: TimedChunk[] };
+
+  const tokenizer = asr.tokenizer as unknown as {
+    decode(ids: number[], o: object): string;
+    all_special_ids: number[];
+  };
+  const special = new Set(tokenizer.all_special_ids);
+  const raw: Array<{ text: string; timestamp?: TimedChunk["timestamp"] }> = withTimestamps
+    ? (out.chunks ?? [])
+    : out.text.split(/\s+/).filter(Boolean).map((text) => ({ text }));
+  const confidence = assignWordConfidence(
+    raw.map((c) => c.text.trim()),
+    recorder.tokens.filter((t) => !special.has(t.id)),
+    (ids) => tokenizer.decode(ids, { skip_special_tokens: true }),
+  );
+  const words = raw
+    .map((c, k) => ({ text: cleanWord(c.text), confidence: confidence[k], timestamp: c.timestamp }))
+    .filter((w) => isWord(w.text));
+  return { words: isHallucinatedText(out.text) ? [] : words };
+}
+
+/** Đổi mốc trong khúc thành mốc trong cả bản thu. */
+function placeInSpan(t: [number, number | null], span: AudioSpan) {
+  const s = Math.min(span.end, span.start + t[0]);
+  const e = Math.min(span.end, span.start + (t[1] ?? t[0] + 0.3));
+  return { start: s, end: Math.max(e, s + 0.05) };
+}
+
 self.onmessage = async (event: MessageEvent<WhisperRequest>) => {
   const req = event.data;
   try {
@@ -59,66 +133,47 @@ self.onmessage = async (event: MessageEvent<WhisperRequest>) => {
     wasm.wasmPaths = new URL("./ort-tf/", req.baseUrl).href;
     wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
 
-    const files = new Map<string, { loaded: number; total: number }>();
-    post({ type: "status", detail: "Đang chuẩn bị Whisper...", percent: 0 });
-    const asr = await pipeline("automatic-speech-recognition", req.modelId, {
-      device: "wasm",
-      dtype: req.dtype as never,
-      progress_callback: (p: { status: string; file?: string; loaded?: number; total?: number }) => {
-        if (p.status !== "progress" || !p.file || !p.total) return;
-        files.set(p.file, { loaded: p.loaded ?? 0, total: p.total });
-        let loaded = 0;
-        let total = 0;
-        for (const f of files.values()) {
-          loaded += f.loaded;
-          total += f.total;
-        }
-        post({ type: "download", loadedMb: loaded / 1048576, totalMb: total / 1048576 });
-      },
-    });
-
     const chunks = findVoicedChunks(req.audio);
-    const words: RecognizedWord[] = [];
-    for (let i = 0; i < chunks.length; i++) {
+    const slice = (c: AudioSpan) =>
+      req.audio.subarray(Math.floor(c.start * ASR_SAMPLE_RATE), Math.ceil(c.end * ASR_SAMPLE_RATE));
+    const progress = (label: string, i: number) =>
       post({
         type: "status",
-        detail: `Đang ghi lời: đoạn ${i + 1}/${chunks.length}...`,
+        detail: `${label}: đoạn ${i + 1}/${chunks.length}...`,
         percent: Math.round((i / chunks.length) * 100),
       });
-      const { start, end } = chunks[i];
-      const audio = req.audio.subarray(Math.floor(start * ASR_SAMPLE_RATE), Math.ceil(end * ASR_SAMPLE_RATE));
-      const recorder = new ConfidenceRecorder();
-      const processors = new LogitsProcessorList();
-      processors.push(recorder);
-      const out = (await asr(audio, {
-        language: "vietnamese",
-        task: "transcribe",
-        return_timestamps: "word",
-        max_new_tokens: 224,
-        logits_processor: processors,
-      } as never)) as { text: string; chunks?: Array<{ text: string; timestamp: [number, number | null] }> };
 
-      if (isHallucinatedText(out.text)) continue;
-      const raw = (out.chunks ?? []).map((c) => ({ ...c, text: c.text.normalize("NFC").trim() }));
-      const tokenizer = asr.tokenizer as unknown as {
-        decode(ids: number[], o: object): string;
-        all_special_ids: number[];
-      };
-      const special = new Set(tokenizer.all_special_ids);
-      const confidence = assignWordConfidence(
-        raw.map((c) => c.text),
-        recorder.tokens.filter((t) => !special.has(t.id)),
-        (ids) => tokenizer.decode(ids, { skip_special_tokens: true }),
-      );
+    post({ type: "status", detail: "Đang chuẩn bị model ghi lời...", percent: 0 });
+    let asr = await loadAsr(req.text);
+    const heard: Array<Awaited<ReturnType<typeof recognize>>["words"]> = [];
+    for (let i = 0; i < chunks.length; i++) {
+      progress("Đang ghi lời", i);
+      heard.push((await recognize(asr, slice(chunks[i]), !req.timing)).words);
+    }
 
-      raw.forEach((c, k) => {
-        const text = c.text.replace(/[[\]]/g, "").trim();
-        if (!/[\p{L}\p{N}]/u.test(text)) return;
-        const s = start + c.timestamp[0];
-        const e = Math.min(end, start + (c.timestamp[1] ?? c.timestamp[0] + 0.3));
-        words.push({ text, start: Math.min(s, end), end: Math.max(e, s + 0.05), confidence: confidence[k] });
+    const words: RecognizedWord[] = [];
+    if (req.timing) {
+      // Bỏ model ghi chữ trước khi nạp model lấy mốc để điện thoại không phải giữ cả hai
+      await asr.dispose();
+      post({ type: "status", detail: "Đang chuẩn bị model lấy mốc thời gian...", percent: 0 });
+      asr = await loadAsr(req.timing);
+      for (let i = 0; i < chunks.length; i++) {
+        if (heard[i].length === 0) continue;
+        progress("Đang lấy mốc thời gian", i);
+        const ref = (await recognize(asr, slice(chunks[i]), true)).words.map((w) => ({
+          text: w.text,
+          ...placeInSpan(w.timestamp!, chunks[i]),
+        }));
+        words.push(...timeWordsFromReference(heard[i], ref, chunks[i]));
+      }
+    } else {
+      heard.forEach((list, i) => {
+        for (const w of list) {
+          words.push({ text: w.text, confidence: w.confidence, ...placeInSpan(w.timestamp!, chunks[i]) });
+        }
       });
     }
+    await asr.dispose();
 
     post({ type: "complete", lines: splitWordsIntoLines(words, findSilences(req.audio)) });
   } catch (err) {

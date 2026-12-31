@@ -34,27 +34,41 @@ export interface AutoLyricsHost {
   applyResult(result: AutoLyricsResult): void;
 }
 
-const WHISPER_MODELS = {
-  tiny: {
-    id: "onnx-community/whisper-tiny_timestamped",
-    label: "Nhỏ (tiny) — máy yếu, sai rất nhiều",
-    mb: 40,
-    dtype: { encoder_model: "q8", decoder_model_merged: "q8" },
-  },
+const Q8 = { encoder_model: "q8", decoder_model_merged: "q8" };
+/** Whisper tiny chỉ dùng để lấy mốc từng chữ cho PhoWhisper (~39 MB). */
+const TIMING_MODEL = {
+  id: "onnx-community/whisper-tiny_timestamped",
+  revision: "517244293732ee2d58139af5814231b7e6830a0d",
+  dtype: Q8,
+};
+const ASR_MODELS = {
   base: {
-    id: "onnx-community/whisper-base_timestamped",
-    label: "Vừa (base) — nhẹ, sai nhiều hơn",
-    mb: 77,
-    dtype: { encoder_model: "q8", decoder_model_merged: "q8" },
+    label: "PhoWhisper vừa — cho điện thoại",
+    mb: 115,
+    uncertainBelow: 0.7, // ngưỡng tô vàng, chỉnh theo số đo của từng model
+    text: { id: "huuquyet/PhoWhisper-base", revision: "7623a803636be73f54c30dfa4ce1c42cdc9bbbcf", dtype: Q8 },
+    timing: TIMING_MODEL,
   },
   small: {
-    id: "onnx-community/whisper-small_timestamped",
-    label: "Lớn (small) — đúng hơn rõ, máy khỏe",
+    label: "PhoWhisper lớn — đúng nhất, máy khỏe",
+    mb: 280,
+    uncertainBelow: 0.7,
+    text: { id: "huuquyet/PhoWhisper-small", revision: "515c6b55639f2944aa8b64f2b0268b41c944353c", dtype: Q8 },
+    timing: TIMING_MODEL,
+  },
+  whisper: {
+    label: "Whisper đa ngữ — thử khi PhoWhisper nghe sai",
     mb: 242,
-    dtype: { encoder_model: "q8", decoder_model_merged: "q8" },
+    uncertainBelow: 0.4,
+    text: {
+      id: "onnx-community/whisper-small_timestamped",
+      revision: "65caa70f294b46e1c33ff820aae6b16d048ab818",
+      dtype: Q8,
+    },
+    timing: null,
   },
 } as const;
-type ModelKey = keyof typeof WHISPER_MODELS;
+type ModelKey = keyof typeof ASR_MODELS;
 
 const JOB_KEY = "kg_auto_job";
 const MAX_FILE_MINUTES = 12;
@@ -142,15 +156,14 @@ export function setupAutoLyrics(host: AutoLyricsHost): void {
     useVideo: boolean;
   } | null = null;
 
-  for (const [key, m] of Object.entries(WHISPER_MODELS)) {
+  for (const [key, m] of Object.entries(ASR_MODELS)) {
     const opt = document.createElement("option");
     opt.value = key;
     opt.textContent = `${m.label} — tải ~${m.mb} MB`;
     modelSelect.appendChild(opt);
   }
-  const memoryGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-  modelSelect.value = isPhone() ? (memoryGb !== undefined && memoryGb <= 2 ? "tiny" : "base") : "small";
-  const selectedModel = () => WHISPER_MODELS[modelSelect.value as ModelKey];
+  modelSelect.value = isPhone() ? "base" : "small";
+  const selectedModel = () => ASR_MODELS[modelSelect.value as ModelKey];
 
   const updateSizeHint = () => {
     const separate = skipSeparate.checked ? 0 : 172;
@@ -198,6 +211,7 @@ export function setupAutoLyrics(host: AutoLyricsHost): void {
   const setBusy = (value: boolean, job = "") => {
     busy = value;
     btnOpen.disabled = value;
+    modelSelect.disabled = value;
     show(progressBox, value);
     if (value) {
       show(panel, false);
@@ -281,13 +295,13 @@ export function setupAutoLyrics(host: AutoLyricsHost): void {
 
   async function transcribe(audio: Float32Array): Promise<RecognizedWord[][]> {
     const model = selectedModel();
-    const req: WhisperRequest = { baseUrl: window.location.href, modelId: model.id, dtype: model.dtype, audio };
+    const req: WhisperRequest = { baseUrl: window.location.href, text: model.text, timing: model.timing, audio };
     const w = new Worker(new URL("../workers/whisper.worker.ts", import.meta.url), { type: "module" });
     return runWorker(w, req, [audio.buffer], (msg: WhisperMessage) => {
       if (msg.type === "download") {
         setProgress(
           (msg.loadedMb / Math.max(1, msg.totalMb)) * 100,
-          `Đang tải/nạp Whisper: ${msg.loadedMb.toFixed(1)} / ${msg.totalMb.toFixed(1)} MB`,
+          `Đang tải/nạp model: ${msg.loadedMb.toFixed(1)} / ${msg.totalMb.toFixed(1)} MB`,
         );
       } else if (msg.type === "status") {
         setProgress(msg.percent, msg.detail);
@@ -379,7 +393,10 @@ export function setupAutoLyrics(host: AutoLyricsHost): void {
         },
       );
 
-      const lines = buildTimedLines(await transcribe(await resampleTo16kMono(vocals, sampleRate)));
+      const lines = buildTimedLines(
+        await transcribe(await resampleTo16kMono(vocals, sampleRate)),
+        selectedModel().uncertainBelow,
+      );
       return {
         lines: analysis ? attachDetectedChords(lines, analysis) : lines,
         analysis,
@@ -516,7 +533,7 @@ export function setupAutoLyrics(host: AutoLyricsHost): void {
           end: recordingToVideoTime(w.end, rec.sync),
         })),
       );
-      return { lines: buildTimedLines(words), analysis: null, title: null };
+      return { lines: buildTimedLines(words, selectedModel().uncertainBelow), analysis: null, title: null };
     });
   }
 
