@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Karaoke Guitar — Tạo đệm guitar ngay trên trình duyệt</title>
+    <!-- Bật COOP/COEP (credentialless) trên GitHub Pages để WASM chạy đa luồng ổn định -->
+    <script src="./coi-serviceworker.js"></script>
+    <link rel="stylesheet" href="./src/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <h1>Karaoke Guitar</h1>
+          <p class="subtitle">
+            Chạy 100% trên trình duyệt — nhạc không rời máy bạn • <strong>Bước 1:</strong> Tách giọng, dò nhịp 4/4 &amp; hợp âm, đánh lại guitar 6 dây thật
+          </p>
+        </div>
+        <div class="env-pills" id="env-pills">
+          <span class="pill" id="pill-backend">Đang kiểm tra trình duyệt...</span>
+          <span class="pill" id="pill-coi">COOP/COEP: ...</span>
+          <span class="pill" id="pill-cache">Bộ nhớ model: ...</span>
+        </div>
+      </header>
+
+      <div class="alert alert-warn hidden" id="backend-warning"></div>
+      <div class="alert alert-error hidden" id="error-banner"></div>
+      <div class="alert alert-info hidden" id="info-banner"></div>
+
+      <!-- Khối 1: Đưa nhạc vào -->
+      <section class="card" id="input-card">
+        <div class="card-head">
+          <h2>1. Đưa file nhạc vào</h2>
+          <div class="head-actions">
+            <label class="btn btn-ghost btn-sm" title="Mở lại dự án đã xuất ra máy">
+              Nhập dự án (.json)
+              <input type="file" id="import-project-input" accept=".json,application/json" hidden />
+            </label>
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-clear-cache">
+              Xóa cache model AI
+            </button>
+          </div>
+        </div>
+
+        <div class="dropzone" id="dropzone" tabindex="0">
+          <input type="file" id="file-input" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac" hidden />
+          <div class="dropzone-icon">🎸</div>
+          <p class="dropzone-title">Kéo thả file nhạc vào đây, bấm để chọn file, hoặc nhấn <kbd>Ctrl+V</kbd></p>
+          <p class="dropzone-hint">Hỗ trợ MP3, WAV, M4A, OGG. Không hỗ trợ tải link từ YouTube, Zing MP3, Spotify, NhacCuaTui.</p>
+          <div class="file-chosen hidden" id="file-chosen"></div>
+        </div>
+
+        <div class="rights-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="rights-checkbox" />
+            <span><strong>Tôi có quyền sử dụng bài hát này</strong> (bắt buộc trước khi xử lý)</span>
+          </label>
+        </div>
+
+        <div class="action-row">
+          <button type="button" class="btn btn-primary" id="btn-start" disabled>
+            Bắt đầu tách giọng &amp; đánh lại guitar
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-synthetic">
+            Chạy nhạc thử tự tạo (8 ô nhịp 4/4)
+          </button>
+        </div>
+
+        <!-- Danh sách dự án đã lưu trong trình duyệt -->
+        <div class="saved-projects hidden" id="saved-projects-wrap">
+          <h3>Bài đã lưu gần đây trong trình duyệt</h3>
+          <div id="saved-projects-list" class="saved-list"></div>
+        </div>
+      </section>
+
+      <!-- Khối 2: Thanh tiến độ -->
+      <section class="card hidden" id="progress-card">
+        <div class="card-head">
+          <h2>2. Đang xử lý ngay trên máy bạn</h2>
+          <span class="mono-dim" id="progress-timer">0.0 giây</span>
+        </div>
+        <div class="progress-bar-wrap">
+          <div class="progress-bar-fill" id="progress-fill" style="width: 0%"></div>
+        </div>
+        <p class="progress-text" id="progress-text">Đang chuẩn bị...</p>
+        <p class="mono-dim" id="progress-subtext"></p>
+      </section>
+
+      <!-- Khối 3: Kết quả Bước 1 -->
+      <section class="card hidden" id="result-card">
+        <div class="card-head">
+          <div>
+            <h2 id="result-title">Kết quả phân tích &amp; đệm Guitar</h2>
+            <p class="subtitle" id="result-meta"></p>
+          </div>
+          <div class="head-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-save-browser">Lưu trong trình duyệt</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-export-json">Xuất dự án (.json)</button>
+          </div>
+        </div>
+
+        <!-- Điều chỉnh tông -->
+        <div class="transpose-bar">
+          <label for="transpose-select"><strong>Đổi tông (đánh lại nốt guitar thật):</strong></label>
+          <select id="transpose-select"></select>
+          <span class="hint-inline">Đổi tông chỉ dựng lại tiếng đàn (&lt; 1 giây), không tách nhạc lại.</span>
+        </div>
+
+        <!-- Trình nghe thử & tải xuống -->
+        <div class="players-grid">
+          <div class="player-box">
+            <div class="player-title">
+              <span>🎸 Đệm Guitar đánh lại (Ballad 4/4)</span>
+              <a id="dl-guitar" class="btn btn-ghost btn-sm" download="guitar.wav">Tải guitar.wav</a>
+            </div>
+            <audio id="audio-guitar" controls></audio>
+          </div>
+          <div class="player-box">
+            <div class="player-title">
+              <span>🎧 Nghe đối chiếu nội bộ (Trái: Guitar • Phải: Giọng gốc)</span>
+              <a id="dl-compare" class="btn btn-ghost btn-sm" download="compare.wav">Tải compare.wav</a>
+            </div>
+            <audio id="audio-compare" controls></audio>
+          </div>
+        </div>
+
+        <!-- Bảng hợp âm theo từng ô nhịp -->
+        <div class="chords-section">
+          <div class="card-head">
+            <h3>Bảng hợp âm theo từng ô nhịp (sửa trực tiếp nếu cần)</h3>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-rerender-chords">
+              Áp dụng sửa hợp âm &amp; đánh lại guitar
+            </button>
+          </div>
+          <div class="chords-grid" id="chords-grid"></div>
+        </div>
+
+        <!-- Đo hiệu năng & RAM thực tế -->
+        <div class="metrics-box">
+          <div class="card-head">
+            <h3>Số liệu đo thực tế trên máy của bạn</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-metrics">
+              Copy số liệu đo để gửi báo cáo
+            </button>
+          </div>
+          <div class="metrics-grid" id="metrics-grid"></div>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <span>Giấy phép mã nguồn &amp; mẫu âm thanh thương mại: xem <code>LICENSES.md</code> trong kho GitHub.</span>
+        <span>Chỉ sử dụng file nhạc bạn có quyền hợp pháp.</span>
+      </footer>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

@@ -1,19 +1,13 @@
-# Môi trường Python & hệ thống
-.venv/
-venv/
-__pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache/
-.mypy_cache/
-*.egg-info/
+# Node & bản build web
+node_modules/
 dist/
-build/
+.vite/
+*.local
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# File nhạc & MIDI (bản quyền / dữ liệu người dùng)
+# File nhạc & MIDI người dùng (chặn tuyệt đối đưa lên Git)
 *.mp3
 *.wav
 *.m4a
@@ -24,6 +18,9 @@ desktop.ini
 *.opus
 *.mid
 *.midi
+
+# Ngoại lệ duy nhất: 13 nốt đơn mẫu tiếng guitar mộc trích từ FluidR3_GM (MIT)
+!public/samples/guitar/guitar_*.ogg
 
 # File video
 *.mp4
@@ -40,32 +37,27 @@ lyrics/
 *lyrics*.txt
 loi_*.txt
 
-# Thư mục bài hát đã làm & dữ liệu tạm
+# Thư mục bài hát / dữ liệu tạm
 songs/
 projects/
 output/
 outputs/
-separated/
 work/
 tmp/
-temp/
 
-# Model AI, bộ tiếng (soundfont) & bộ nhớ đệm
+# Model AI & bộ nhớ đệm (tải trực tiếp từ trình duyệt, không commit)
 models/
 checkpoints/
-soundfonts/
+*.onnx
 *.pt
 *.pth
-*.th
 *.bin
-*.onnx
 *.safetensors
 *.sf2
 *.sf3
 .cache/
-.hf_cache/
 
-# Khóa API, chứng chỉ & biến môi trường
+# Khóa API & biến môi trường
 .env
 .env.*
 !.env.example
@@ -75,4 +67,3 @@ credentials*.json
 token*.json
 *.key
 *.pem
-*.p12
