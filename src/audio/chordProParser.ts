@@ -42,8 +42,183 @@ export function normalizeNfc(text: string): string {
   return text.normalize("NFC");
 }
 
+export type BalladProgressionId = "sad_vi" | "pop4" | "canon" | "circle";
+
+const MAJOR_PROGRESSIONS: Record<BalladProgressionId, Array<[number, string]>> = {
+  canon: [
+    [0, ""], [7, ""], [9, "m"], [4, "m"],
+    [5, ""], [0, ""], [2, "m"], [7, ""],
+  ],
+  pop4: [
+    [0, ""], [7, ""], [9, "m"], [5, ""],
+    [0, ""], [7, ""], [2, "m"], [7, ""],
+  ],
+  sad_vi: [
+    [0, ""], [4, "m"], [9, "m"], [5, ""],
+    [2, "m"], [7, ""], [0, ""], [7, "7"],
+  ],
+  circle: [
+    [0, ""], [9, "m"], [2, "m"], [7, "7"],
+    [0, ""], [9, "m"], [5, ""], [7, ""],
+  ],
+};
+
+const MINOR_PROGRESSIONS: Record<BalladProgressionId, Array<[number, string]>> = {
+  sad_vi: [
+    [0, "m"], [5, "m"], [10, ""], [3, ""],
+    [8, ""], [5, "m"], [7, "7"], [0, "m"],
+  ],
+  pop4: [
+    [0, "m"], [8, ""], [3, ""], [10, ""],
+    [0, "m"], [5, "m"], [8, ""], [7, "7"],
+  ],
+  canon: [
+    [0, "m"], [10, ""], [8, ""], [3, ""],
+    [5, "m"], [0, "m"], [5, "m"], [7, "7"],
+  ],
+  circle: [
+    [0, "m"], [5, "m"], [7, "7"], [0, "m"],
+    [8, ""], [5, "m"], [7, "7"], [0, "m"],
+  ],
+};
+
+function isChordOnlyLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.includes("[")) return false;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 10) return false;
+  for (const tok of tokens) {
+    // Bỏ qua dấu gạch đứng phân ô nhịp nếu copy từ web
+    if (tok === "|" || tok === "-" || tok === "/") continue;
+    try {
+      const p = parseChordSymbol(tok);
+      if (p === null) return false;
+    } catch {
+      return false;
+    }
+  }
+  return tokens.some((t) => t !== "|" && t !== "-" && t !== "/");
+}
+
+/**
+ * Tự động gộp định dạng copy từ web kiểu "hợp âm nằm dòng trên, lời nằm dòng dưới"
+ * sang dạng chuẩn `[Am]lời [F]bài hát` mà vẫn giữ nguyên 100% dấu tiếng Việt.
+ */
+export function convertChordsAboveLyricsToInline(input: string): string {
+  const lines = normalizeNfc(input).split(/\r?\n/);
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i];
+    const next = i + 1 < lines.length ? lines[i + 1] : null;
+
+    if (next !== null && isChordOnlyLine(cur) && next.trim() !== "" && !isChordOnlyLine(next) && !next.includes("[")) {
+      // Lấy vị trí ký tự của từng hợp âm trên dòng trên
+      const chordMarks: Array<{ col: number; chord: string }> = [];
+      const tokenRe = /\S+/g;
+      let m: RegExpExecArray | null;
+      while ((m = tokenRe.exec(cur)) !== null) {
+        const tok = m[0];
+        if (tok === "|" || tok === "-" || tok === "/") continue;
+        chordMarks.push({ col: m.index, chord: tok });
+      }
+
+      // Chèn từng [Hợp âm] vào đúng vị trí ranh giới từ gần nhất của dòng lời bên dưới
+      const lyricLine = next;
+      const wordStarts: number[] = [];
+      const wordRe = /\S+/g;
+      while ((m = wordRe.exec(lyricLine)) !== null) {
+        wordStarts.push(m.index);
+      }
+
+      if (wordStarts.length === 0 || chordMarks.length === 0) {
+        out.push(cur);
+        i++;
+        continue;
+      }
+
+      const insertions = new Map<number, string[]>();
+      for (const cm of chordMarks) {
+        // Tìm từ bắt đầu gần nhất với cột của hợp âm
+        let bestPos = wordStarts[0];
+        let bestDist = Math.abs(cm.col - bestPos);
+        for (const ws of wordStarts) {
+          const d = Math.abs(cm.col - ws);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPos = ws;
+          }
+        }
+        const arr = insertions.get(bestPos) ?? [];
+        arr.push(`[${cm.chord}]`);
+        insertions.set(bestPos, arr);
+      }
+
+      const sortedPositions = Array.from(insertions.keys()).sort((a, b) => b - a);
+      let merged = lyricLine;
+      for (const pos of sortedPositions) {
+        const prefix = insertions.get(pos)!.join("");
+        merged = merged.slice(0, pos) + prefix + merged.slice(pos);
+      }
+      out.push(merged.trim());
+      i += 2;
+    } else {
+      out.push(cur);
+      i++;
+    }
+  }
+
+  return out.join("\n");
+}
+
+/**
+ * Tự động gợi ý gắn hợp âm Ballad theo tông vào lời bài hát trơn (chưa có hợp âm).
+ * Giữ nguyên 100% chữ & dấu tiếng Việt (NFC). Người dùng có thể sửa lại bất kỳ hợp âm nào.
+ */
+export function autoSuggestChordsForPlainLyrics(
+  input: string,
+  keySymbol: string,
+  progressionId: BalladProgressionId = "sad_vi",
+): string {
+  const parsedKey = parseChordSymbol(keySymbol) ?? { rootPc: 0, quality: "", bassPc: null };
+  const isMinor = parsedKey.quality.startsWith("m") && !parsedKey.quality.startsWith("maj");
+  const pattern = (isMinor ? MINOR_PROGRESSIONS : MAJOR_PROGRESSIONS)[progressionId];
+
+  const chordAt = (stepIdx: number): string => {
+    const [interval, qual] = pattern[stepIdx % pattern.length];
+    const rootName = NOTE_NAMES_SHARP[(parsedKey.rootPc + interval) % 12];
+    return `${rootName}${qual}`;
+  };
+
+  // Xóa hợp âm cũ nếu có để gắn lại gọn gàng theo vòng mới
+  const cleanedLines = normalizeNfc(input)
+    .split(/\r?\n/)
+    .map((line) => line.replace(BRACKET_CHORD_RE, "").trim())
+    .filter((line) => line.length > 0 && !isChordOnlyLine(line));
+
+  let step = 0;
+  const resultLines = cleanedLines.map((line) => {
+    const words = line.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return line;
+    const c1 = chordAt(step++);
+    if (words.length >= 4) {
+      const midIdx = Math.floor(words.length / 2);
+      const c2 = chordAt(step++);
+      words[0] = `[${c1}]${words[0]}`;
+      words[midIdx] = `[${c2}]${words[midIdx]}`;
+    } else {
+      words[0] = `[${c1}]${words[0]}`;
+    }
+    return words.join(" ");
+  });
+
+  return resultLines.join("\n");
+}
+
 /**
  * Tách lời có hợp âm dạng `[Am]Chiều nay mưa [F]rơi trên phố [G]vắng`.
+ * Tự động nhận luôn định dạng "hợp âm dòng trên / lời dòng dưới" khi copy từ web.
  * Giữ nguyên 100% chữ và dấu tiếng Việt (chuẩn Unicode NFC).
  */
 export function parseChordProLyrics(input: string): {
@@ -51,7 +226,7 @@ export function parseChordProLyrics(input: string): {
   suggestedKey: string;
   invalidChords: string[];
 } {
-  const normalized = normalizeNfc(input);
+  const normalized = convertChordsAboveLyricsToInline(normalizeNfc(input));
   const rawLines = normalized.split(/\r?\n/);
   const lines: ParsedLyricLine[] = [];
   const invalidChords: string[] = [];

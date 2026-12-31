@@ -158,15 +158,34 @@
             <label class="field">
               <span>Số phách / ô nhịp</span>
               <select id="link-meter-select" class="text-input">
-                <option value="4" selected>4/4 (Ballad — hỗ trợ)</option>
-                <option value="3">3/4 (chưa hỗ trợ đánh guitar)</option>
-                <option value="6">6/8 (chưa hỗ trợ đánh guitar)</option>
+                <option value="4" selected>4/4 (Ballad)</option>
+                <option value="3">3/4 (chưa hỗ trợ)</option>
+                <option value="6">6/8 (chưa hỗ trợ)</option>
               </select>
             </label>
           </div>
 
-          <label class="field" style="margin-top: 12px">
-            <span>Dán lời có hợp âm dạng <code>[Am]lời [F]bài hát</code> (mỗi câu 1 dòng, giữ nguyên dấu tiếng Việt)</span>
+          <!-- Thanh hỗ trợ tìm, dán nhanh & tự gợi ý gắn hợp âm lên lời -->
+          <div class="lyrics-tools-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-search-chords">
+              🔎 Tìm hợp âm bài này
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-paste-lyrics">
+              📋 Dán nhanh
+            </button>
+            <select id="link-progression-select" class="text-input progression-select" title="Chọn vòng hợp âm gợi ý">
+              <option value="sad_vi">Vòng Ballad trữ tình</option>
+              <option value="pop4">Vòng Ballad 4 hợp âm</option>
+              <option value="canon">Vòng Canon cổ điển</option>
+              <option value="circle">Vòng quãng 5 chậm</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-auto-suggest-chords">
+              ✨ Tự gắn hợp âm lên lời
+            </button>
+          </div>
+
+          <label class="field" style="margin-top: 10px">
+            <span>Dán lời trơn (rồi bấm <strong>Tự gắn hợp âm</strong>) hoặc dán lời có hợp âm (cả dạng <code>[Am]lời</code> lẫn dạng hợp âm dòng trên)</span>
             <textarea
               id="link-chordpro-input"
               class="textarea-input"

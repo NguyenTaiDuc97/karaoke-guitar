@@ -98,4 +98,28 @@ describe("Tách hợp âm & lời dạng [Am]lời [F]bài hát + Gõ nhịp", (
       }),
     ).toThrow(UnsupportedTimeSignatureError);
   });
+
+  it("tự gộp kiểu hợp âm nằm dòng trên, lời nằm dòng dưới (copy từ web) sang [Hợp âm]lời", async () => {
+    const { convertChordsAboveLyricsToInline } = await import("../chordProParser");
+    const webCopy = "Am          F       C\nChiều nay mưa rơi trên phố vắng";
+    const merged = convertChordsAboveLyricsToInline(webCopy);
+    expect(merged).toContain("[Am]");
+    expect(merged).toContain("[F]");
+    expect(merged).toContain("[C]");
+    const parsed = parseChordProLyrics(webCopy);
+    expect(parsed.lines[0].plainText).toBe("Chiều nay mưa rơi trên phố vắng");
+    expect(parsed.lines[0].chords.map((c) => c.chord)).toEqual(["Am", "F", "C"]);
+  });
+
+  it("tự gợi ý gắn hợp âm Ballad theo tông lên lời trơn, giữ nguyên 100% dấu tiếng Việt", async () => {
+    const { autoSuggestChordsForPlainLyrics } = await import("../chordProParser");
+    const plain = "Sinh tử nhàn thôi giữa đất trời\nLòng người bình yên qua bão giông";
+    const withChords = autoSuggestChordsForPlainLyrics(plain, "Am", "sad_vi");
+    const parsed = parseChordProLyrics(withChords);
+    expect(parsed.lines.length).toBe(2);
+    expect(parsed.lines[0].plainText).toBe("Sinh tử nhàn thôi giữa đất trời");
+    expect(parsed.lines[1].plainText).toBe("Lòng người bình yên qua bão giông");
+    expect(parsed.lines[0].chords.map((c) => c.chord)).toEqual(["Am", "Dm"]);
+    expect(parsed.lines[1].chords.map((c) => c.chord)).toEqual(["G", "C"]);
+  });
 });

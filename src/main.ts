@@ -9,8 +9,11 @@ import { SongAnalysis } from "./audio/analyzer";
 import { generateBallad44Notes, MeasureChord } from "./audio/balladGenerator";
 import {
   applyLineTiming,
+  autoSuggestChordsForPlainLyrics,
+  BalladProgressionId,
   buildSongAnalysisFromTimedLyrics,
   computeTapTempoBpm,
+  convertChordsAboveLyricsToInline,
   createInitialTimedLines,
   parseChordProLyrics,
   TimedLyricLine,
@@ -103,6 +106,10 @@ const linkAuthorInput = $<HTMLInputElement>("link-author-input");
 const linkKeySelect = $<HTMLSelectElement>("link-key-select");
 const linkBpmInput = $<HTMLInputElement>("link-bpm-input");
 const linkMeterSelect = $<HTMLSelectElement>("link-meter-select");
+const btnSearchChords = $<HTMLButtonElement>("btn-search-chords");
+const btnPasteLyrics = $<HTMLButtonElement>("btn-paste-lyrics");
+const linkProgressionSelect = $<HTMLSelectElement>("link-progression-select");
+const btnAutoSuggestChords = $<HTMLButtonElement>("btn-auto-suggest-chords");
 const linkChordproInput = $<HTMLTextAreaElement>("link-chordpro-input");
 const linkChordWarn = $<HTMLDivElement>("link-chord-warn");
 const linkParsedPreview = $<HTMLDivElement>("link-parsed-preview");
@@ -1229,6 +1236,63 @@ btnFillSampleLyrics.addEventListener("click", () => {
   linkChordproInput.value = SAMPLE_CHORDPRO;
   if (!linkTitleInput.value.trim()) linkTitleInput.value = "Chiều Mưa Phố Vắng (Mẫu thử)";
   syncParsedChordProFromTextarea();
+});
+
+btnSearchChords.addEventListener("click", () => {
+  const title = linkTitleInput.value.trim();
+  const author = linkAuthorInput.value.trim();
+  if (!title) {
+    showBanner(errorBanner, "Hãy dán link YouTube hoặc nhập tên bài hát trước để tìm hợp âm.");
+    return;
+  }
+  const q = encodeURIComponent(`${title} ${author} hợp âm lời bài hát`.trim());
+  window.open(`https://www.google.com/search?q=${q}`, "_blank", "noopener,noreferrer");
+  showBanner(
+    infoBanner,
+    `Đã mở trang tìm hợp âm cho "${title}". Bạn copy lời/hợp âm rồi quay lại bấm "📋 Dán nhanh" (hỗ trợ cả dạng [Am]lời lẫn dạng hợp âm nằm dòng trên).`,
+  );
+});
+
+btnPasteLyrics.addEventListener("click", async () => {
+  try {
+    const clip = await navigator.clipboard.readText();
+    if (!clip.trim()) {
+      showBanner(errorBanner, "Bộ nhớ tạm đang trống. Hãy copy lời bài hát trước rồi bấm Dán nhanh.");
+      return;
+    }
+    const merged = convertChordsAboveLyricsToInline(clip);
+    linkChordproInput.value = merged;
+    syncParsedChordProFromTextarea();
+    showBanner(errorBanner, null);
+    showBanner(
+      infoBanner,
+      merged !== clip.normalize("NFC")
+        ? "Đã dán và tự động gộp hợp âm dòng trên vào đúng vị trí từng chữ!"
+        : "Đã dán lời bài hát vào khung. Nếu chưa có hợp âm, bấm '✨ Tự gắn hợp âm lên lời'.",
+    );
+  } catch {
+    showBanner(
+      errorBanner,
+      "Trình duyệt trên điện thoại cần bạn chạm giữ trực tiếp vào ô lời bên dưới rồi chọn Dán (Paste).",
+    );
+  }
+});
+
+btnAutoSuggestChords.addEventListener("click", () => {
+  const raw = linkChordproInput.value.trim();
+  if (!raw) {
+    showBanner(errorBanner, "Hãy dán lời bài hát vào ô bên dưới trước khi bấm Tự gắn hợp âm.");
+    return;
+  }
+  const key = linkKeySelect.value || "C";
+  const prog = (linkProgressionSelect.value as BalladProgressionId) || "sad_vi";
+  linkChordproInput.value = autoSuggestChordsForPlainLyrics(raw, key, prog);
+  syncParsedChordProFromTextarea();
+  showBanner(errorBanner, null);
+  showBanner(
+    infoBanner,
+    `Đã tự gắn hợp âm gợi ý theo tông ${key} lên toàn bộ lời (giữ nguyên 100% dấu tiếng Việt). Bạn nghe video và sửa lại những chỗ cần chỉnh nhé!`,
+  );
 });
 linkChordproInput.addEventListener("input", syncParsedChordProFromTextarea);
 linkRightsCheckbox.addEventListener("change", updateLinkRenderButtonState);
