@@ -824,3 +824,46 @@ kbd {
     grid-column: 1 / -1;
   }
 }
+
+/* ===== Tự lấy lời ===== */
+.btn-auto-lyrics {
+  width: 100%;
+  min-height: 56px;
+  font-size: 1.15rem;
+  margin-bottom: 12px;
+  justify-content: center;
+}
+.auto-panel, .auto-sub, .auto-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.auto-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.auto-choices > .btn { flex: 1 1 140px; justify-content: center; }
+.auto-panel.hidden, .auto-sub.hidden, .auto-progress.hidden, .auto-choices > .btn.hidden { display: none; }
+.rec-status { display: flex; align-items: center; gap: 8px; font-size: 1.2rem; font-weight: 700; }
+.rec-dot { width: 14px; height: 14px; border-radius: 50%; background: #ef4444; animation: rec-blink 1s infinite; }
+@keyframes rec-blink { 50% { opacity: 0.25; } }
+#btn-auto-suggest-chords small { display: block; font-size: 0.72rem; font-weight: 500; opacity: 0.85; }
+.word-review { margin-top: 10px; }
+.word-review mark { background: #facc15; color: #111; border-radius: 4px; padding: 0 4px; }
+.review-line { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.review-word {
+  min-height: 36px;
+  min-width: 32px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.review-word.uncertain { background: #facc15; border-color: #facc15; color: #111; }
+.review-edit { width: 8em; font: inherit; font-size: 16px; min-height: 36px; border-radius: 8px; padding: 4px 8px; }

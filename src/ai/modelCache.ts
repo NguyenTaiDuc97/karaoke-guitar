@@ -140,6 +140,14 @@ export async function getCachedModelsSummary(): Promise<Array<{ id: string; size
         out.push({ id: spec.id, sizeMb: len > 0 ? Math.round((len / (1024 * 1024)) * 10) / 10 : spec.approxMb });
       }
     }
+    if (await caches.has("transformers-cache")) {
+      const whisper = await caches.open("transformers-cache");
+      let bytes = 0;
+      for (const key of await whisper.keys()) {
+        bytes += parseInt((await whisper.match(key))?.headers.get("Content-Length") || "0", 10);
+      }
+      if (bytes > 0) out.push({ id: "whisper", sizeMb: Math.round(bytes / (1024 * 1024)) });
+    }
     return out;
   } catch {
     return [];
@@ -149,5 +157,6 @@ export async function getCachedModelsSummary(): Promise<Array<{ id: string; size
 export async function clearAllCachedModels(): Promise<void> {
   if (typeof caches !== "undefined") {
     await caches.delete(MODEL_CACHE_NAME);
+    await caches.delete("transformers-cache"); // Whisper
   }
 }

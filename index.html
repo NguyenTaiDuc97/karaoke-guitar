@@ -138,6 +138,80 @@
             </button>
           </div>
 
+          <!-- ===== Tự lấy lời (không phải gõ hay dán) ===== -->
+          <button type="button" class="btn btn-primary btn-auto-lyrics" id="btn-auto-lyrics" aria-expanded="false">
+            🎤 Tự lấy lời
+          </button>
+          <div class="auto-panel hidden" id="auto-panel">
+            <div class="auto-choices">
+              <button type="button" class="btn btn-secondary btn-touch" id="btn-auto-from-file">📁 Từ file nhạc</button>
+              <button type="button" class="btn btn-secondary btn-touch" id="btn-auto-sing">🎧 Hát theo</button>
+            </div>
+
+            <label class="field auto-model">
+              <span>Model Whisper tiếng Việt (tải 1 lần)</span>
+              <select id="auto-model-select" class="text-input"></select>
+            </label>
+
+            <div class="auto-sub hidden" id="auto-file-box">
+              <p class="dropzone-hint">App tách giọng khỏi nhạc, ghi lời và dò hợp âm ngay trên máy. Không gửi file đi đâu.</p>
+              <label class="checkbox-label">
+                <input type="checkbox" id="auto-file-rights" />
+                <span><strong>Tôi có quyền dùng file nhạc này</strong></span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="auto-skip-separate" />
+                <span>Bỏ bước tách giọng (máy yếu — nhẹ hơn nhiều nhưng lời sai nhiều hơn)</span>
+              </label>
+              <p class="dropzone-hint" id="auto-file-size"></p>
+              <input type="file" id="auto-file-input" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac" hidden />
+              <button type="button" class="btn btn-primary btn-touch" id="btn-auto-pick-file">Chọn file nhạc</button>
+            </div>
+
+            <div class="auto-sub hidden" id="auto-sing-box">
+              <div class="alert alert-warn">
+                🎧 <strong>Đeo tai nghe trước khi thu</strong> để micro chỉ nghe giọng bạn. App chỉ thu micro, không thu âm thanh của video.
+              </div>
+              <label class="checkbox-label">
+                <input type="checkbox" id="auto-headphones" />
+                <span><strong>Tôi đã đeo tai nghe</strong></span>
+              </label>
+              <div class="auto-choices">
+                <button type="button" class="btn btn-primary btn-touch" id="btn-sing-video" disabled>▶ Phát video &amp; thu giọng</button>
+                <button type="button" class="btn btn-secondary btn-touch" id="btn-sing-clock" disabled>⏱ Hát theo đồng hồ app</button>
+              </div>
+              <p class="dropzone-hint">Muốn hát theo video: mở link YouTube ở mục 1 trước. Nếu iPhone không cho vừa phát vừa thu, dùng đồng hồ của app.</p>
+            </div>
+
+            <div class="auto-sub hidden" id="auto-recording-box">
+              <div class="rec-status"><span class="rec-dot"></span> <span id="rec-time">Đang thu 0:00.0</span></div>
+              <p class="dropzone-hint" id="rec-hint"></p>
+              <div class="auto-choices">
+                <button type="button" class="btn btn-primary btn-touch" id="btn-sing-stop">⏹ Dừng &amp; ghi lời</button>
+                <button type="button" class="btn btn-secondary btn-touch hidden" id="btn-sing-to-clock">⏱ Thu lại theo đồng hồ app</button>
+                <button type="button" class="btn btn-ghost btn-touch" id="btn-sing-cancel">Hủy</button>
+              </div>
+            </div>
+
+            <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-retry-recording">↻ Ghi lời lại từ bản thu trước</button>
+          </div>
+
+          <div class="auto-progress hidden" id="auto-progress">
+            <div class="progress-bar-wrap"><div class="progress-bar-fill" id="auto-progress-fill" style="width: 0%"></div></div>
+            <p class="progress-text" id="auto-progress-text" role="status"></p>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-auto-cancel">Hủy</button>
+          </div>
+          <div class="alert alert-error hidden" id="auto-error" role="alert"></div>
+          <div class="alert alert-info hidden" id="auto-note" role="status"></div>
+          <div class="alert alert-warn hidden" id="auto-overwrite">
+            Ô lời đang có chữ. Ghi đè bằng lời vừa nghe được?
+            <div class="auto-choices">
+              <button type="button" class="btn btn-primary btn-touch" id="btn-overwrite-yes">Ghi đè</button>
+              <button type="button" class="btn btn-secondary btn-touch" id="btn-overwrite-no">Giữ lời cũ</button>
+            </div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="btn-apply-pending">Dùng lời vừa nghe được</button>
+
           <div class="meta-form-grid">
             <label class="field">
               <span>Tên bài hát</span>
@@ -153,7 +227,7 @@
             </label>
             <label class="field">
               <span>Tốc độ (BPM)</span>
-              <input type="number" id="link-bpm-input" class="text-input" min="45" max="180" step="0.5" value="84" />
+              <input type="number" id="link-bpm-input" class="text-input" min="45" max="180" step="0.5" placeholder="Chưa dò" />
             </label>
             <label class="field">
               <span>Số phách / ô nhịp</span>
@@ -180,7 +254,7 @@
               <option value="circle">Vòng quãng 5 chậm</option>
             </select>
             <button type="button" class="btn btn-primary btn-sm" id="btn-auto-suggest-chords">
-              ✨ Tự gắn hợp âm lên lời
+              <span>✨ Tự gắn hợp âm<small>Hợp âm gợi ý, có thể không đúng bài</small></span>
             </button>
           </div>
 
@@ -193,6 +267,11 @@
               placeholder="[C]Chiều nay mưa rơi trên [G]phố vắng&#10;[Am]Tiếng đàn êm dịu vang [Em]trong đêm&#10;[F]Gửi theo làn gió lời [C]yêu thương&#10;[Dm]Hát vang giai điệu giữa [G]bình yên"
             ></textarea>
           </label>
+
+          <div class="word-review hidden" id="word-review">
+            <div class="preview-label">Chữ <mark>tô vàng</mark> là máy chưa chắc — chạm vào chữ bất kỳ để sửa.</div>
+            <div id="word-review-lines"></div>
+          </div>
 
           <div class="alert alert-warn hidden" id="link-chord-warn" style="margin-top: 10px; margin-bottom: 0"></div>
 

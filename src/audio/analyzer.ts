@@ -23,6 +23,8 @@ export interface SongAnalysis {
   beatChords: string[];
   measures: MeasureChord[];
   meterConfidence: number;
+  tempoAssumed?: boolean; // BPM là giá trị tạm, không phải dò/gõ
+  keyAssumed?: boolean;
 }
 
 const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];

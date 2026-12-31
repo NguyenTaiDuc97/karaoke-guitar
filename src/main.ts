@@ -18,6 +18,8 @@ import {
   parseChordProLyrics,
   TimedLyricLine,
 } from "./audio/chordProParser";
+import { setupAutoLyrics } from "./asr/autoLyricsUi";
+import { linesToChordPro, retimeEditedLines } from "./asr/autoLyrics";
 import { renderGuitarTrackOffline } from "./audio/guitarSynth";
 import { classifyInputLink } from "./audio/linkClassifier";
 import { generateSyntheticBallad44, SYNTH_44_CHORDS } from "./audio/syntheticSong";
@@ -150,6 +152,9 @@ const btnSaveBrowser = $<HTMLButtonElement>("btn-save-browser");
 const btnExportJson = $<HTMLButtonElement>("btn-export-json");
 const btnCopyMetrics = $<HTMLButtonElement>("btn-copy-metrics");
 
+const wordReview = $<HTMLDivElement>("word-review");
+const wordReviewLines = $<HTMLDivElement>("word-review-lines");
+
 // App state
 let currentMode: "file" | "link" = "file";
 let selectedFile: File | null = null;
@@ -165,6 +170,10 @@ let tapTimestampsSec: number[] = [];
 let localClockRunning = false;
 let localClockAccumSec = 0;
 let localClockLastPerf = 0;
+/** Tông lấy từ đâu: chưa có | dò từ file | người dùng chọn | suy từ hợp âm đã nhập. */
+let keySource: "" | "detected" | "user" | "lyrics" = "";
+/** Hợp âm trong ô lời là do app gợi ý (không dùng để suy tông). */
+let chordsAreSuggested = false;
 
 function readMainHeapMb(): number | null {
   const perf = performance as Performance & {
@@ -228,6 +237,10 @@ function populateSelects(): void {
   }
 
   linkKeySelect.innerHTML = "";
+  const blank = document.createElement("option");
+  blank.value = "";
+  blank.textContent = "— Chưa dò —";
+  linkKeySelect.appendChild(blank);
   for (const root of NOTE_NAMES_SHARP) {
     for (const q of ["", "m"]) {
       const opt = document.createElement("option");
@@ -236,7 +249,7 @@ function populateSelects(): void {
       linkKeySelect.appendChild(opt);
     }
   }
-  linkKeySelect.value = "C";
+  linkKeySelect.value = "";
 }
 
 async function refreshEnvironmentStatus(): Promise<void> {
@@ -447,7 +460,7 @@ function renderMetricsPanel(state: ActiveSessionState): void {
   const timedCount = state.timedLines ? state.timedLines.filter((l) => l.startSec !== null).length : 0;
   resultTitle.textContent = `Kết quả đệm Guitar: ${state.title}`;
   resultMeta.textContent =
-    `Nhịp: ${state.analysis.timeSignature} • Tốc độ: ${state.analysis.tempoBpm.toFixed(1)} BPM • Tông: ${effKey} • ${state.analysis.measures.length} ô nhịp` +
+    `Nhịp: ${state.analysis.timeSignature} • Tốc độ: ${state.analysis.tempoBpm.toFixed(1)} BPM${state.analysis.tempoAssumed ? " (tạm, chưa dò)" : ""} • Tông: ${effKey}${state.analysis.keyAssumed ? " (tạm, chưa dò)" : ""} • ${state.analysis.measures.length} ô nhịp` +
     (state.sourceMode === "link" ? ` • ${timedCount}/${state.timedLines?.length ?? 0} câu đã gắn mốc` : "");
 
   const items: Array<[string, string]> = [
@@ -681,6 +694,13 @@ function syncParsedChordProFromTextarea(): void {
   if (!raw.trim()) {
     linkTimedLines = [];
     nextLineCursor = 0;
+    chordsAreSuggested = false;
+    if (keySource === "lyrics") {
+      keySource = "";
+      linkKeySelect.value = "";
+    }
+    wordReview.classList.add("hidden");
+    saveDraft();
     linkParsedPreview.classList.add("hidden");
     linkTimingWrap.classList.add("hidden");
     showBanner(linkChordWarn, null);
@@ -701,7 +721,11 @@ function syncParsedChordProFromTextarea(): void {
 
   // Giữ lại các mốc thời gian cũ cho những dòng cùng chỉ số nếu người dùng chỉ sửa nhỏ lời
   const oldLines = linkTimedLines;
-  const fresh = createInitialTimedLines(parsed.lines).map((ln, idx) => {
+  const initial = createInitialTimedLines(parsed.lines);
+  const retimed = oldLines.some((l) => l.measured) ? retimeEditedLines(oldLines, initial) : null;
+  const fresh = retimed ?? initial.map((ln, idx) => {
+    // Lời khác hẳn bản máy nghe -> mốc cũ không còn đúng
+    if (oldLines.some((l) => l.measured)) return ln;
     const prev = oldLines[idx];
     if (prev && prev.startSec !== null) {
       return applyLineTiming(ln, prev.startSec, prev.endSec);
@@ -710,16 +734,20 @@ function syncParsedChordProFromTextarea(): void {
   });
 
   linkTimedLines = fresh;
+  if (retimed) nextLineCursor = linkTimedLines.length;
+  else if (oldLines.some((l) => l.measured)) nextLineCursor = 0;
   if (nextLineCursor > linkTimedLines.length) nextLineCursor = linkTimedLines.length;
 
-  // Tự gợi ý tông nếu người dùng chưa gõ gì hoặc vừa chèn mới
-  if (parsed.suggestedKey && linkKeySelect.querySelector(`option[value="${parsed.suggestedKey}"]`)) {
-    linkKeySelect.value = parsed.suggestedKey;
+  // Suy tông từ hợp âm người dùng tự nhập (không đè tông đã dò/đã chọn, không suy từ hợp âm gợi ý)
+  const totalChords = parsed.lines.reduce((acc, l) => acc + l.chords.length, 0);
+  if ((keySource === "" || keySource === "lyrics") && !chordsAreSuggested) {
+    const known = totalChords > 0 && linkKeySelect.querySelector(`option[value="${parsed.suggestedKey}"]`);
+    linkKeySelect.value = known ? parsed.suggestedKey : "";
+    keySource = known ? "lyrics" : "";
   }
 
   // Hiển thị xem trước hợp âm + lời đã tách
-  const totalChords = parsed.lines.reduce((acc, l) => acc + l.chords.length, 0);
-  linkParsedSummary.textContent = `Đã tách ${parsed.lines.length} câu • ${totalChords} hợp âm • Tông gợi ý: ${parsed.suggestedKey}`;
+  linkParsedSummary.textContent = `Đã tách ${parsed.lines.length} câu • ${totalChords} hợp âm • Tông: ${linkKeySelect.value || "chưa dò"}`;
   linkParsedLines.innerHTML = "";
   for (const ln of parsed.lines) {
     const row = document.createElement("div");
@@ -735,7 +763,122 @@ function syncParsedChordProFromTextarea(): void {
 
   renderTapCueUI();
   renderLinkTimingTable();
+  renderWordReview();
   updateLinkRenderButtonState();
+  saveDraft();
+}
+
+/** Danh sách chữ máy nghe được: chữ chưa chắc tô vàng, chạm để sửa. */
+function renderWordReview(): void {
+  const show = linkTimedLines.some((l) => l.measured);
+  wordReview.classList.toggle("hidden", !show);
+  wordReviewLines.innerHTML = "";
+  if (!show) return;
+
+  linkTimedLines.forEach((line, li) => {
+    const row = document.createElement("div");
+    row.className = "review-line";
+    line.words.forEach((word, wi) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `review-word${word.uncertain ? " uncertain" : ""}`;
+      chip.textContent = word.text;
+      chip.onclick = () => editWord(chip, li, wi);
+      row.appendChild(chip);
+    });
+    wordReviewLines.appendChild(row);
+  });
+}
+
+function editWord(chip: HTMLButtonElement, li: number, wi: number): void {
+  const input = document.createElement("input");
+  input.className = "review-edit";
+  input.value = linkTimedLines[li].words[wi].text;
+  chip.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const commit = (save: boolean) => {
+    if (done) return;
+    done = true;
+    const text = input.value.normalize("NFC").replace(/[[\]]/g, "").trim();
+    if (save && text) {
+      const line = linkTimedLines[li];
+      // Gõ thành 2 chữ trở lên thì chia đều khoảng thời gian của chữ cũ
+      const parts = text.split(/\s+/);
+      const old = line.words[wi];
+      const step = (old.end - old.start) / parts.length;
+      line.words.splice(
+        wi,
+        1,
+        ...parts.map((p, k) => ({ text: p, start: old.start + k * step, end: old.start + (k + 1) * step })),
+      );
+      for (const c of line.chords) if (c.wordIndex > wi) c.wordIndex += parts.length - 1;
+      line.plainText = line.words.map((w) => w.text).join(" ");
+      linkChordproInput.value = linesToChordPro(linkTimedLines);
+      syncParsedChordProFromTextarea();
+    } else {
+      renderWordReview();
+    }
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") commit(true);
+    if (e.key === "Escape") commit(false);
+  });
+  input.addEventListener("blur", () => commit(true));
+}
+
+// ----- Giữ bài đang làm dở để trang lỡ tải lại cũng không mất -----
+const DRAFT_KEY = "kg_link_draft_v1";
+
+function saveDraft(): void {
+  try {
+    if (!linkChordproInput.value.trim()) {
+      localStorage.removeItem(DRAFT_KEY);
+      return;
+    }
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        text: linkChordproInput.value,
+        url: linkUrlInput.value,
+        title: linkTitleInput.value,
+        author: linkAuthorInput.value,
+        key: linkKeySelect.value,
+        keySource,
+        chordsAreSuggested,
+        bpm: linkBpmInput.value,
+        meter: linkMeterSelect.value,
+        lines: linkTimedLines,
+        cursor: nextLineCursor,
+      }),
+    );
+  } catch {
+    // Bộ nhớ đầy hoặc chế độ riêng tư: bỏ qua
+  }
+}
+
+function restoreDraft(): boolean {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+    if (!d?.text || !Array.isArray(d.lines)) return false;
+    linkChordproInput.value = d.text;
+    linkUrlInput.value = d.url || "";
+    linkTitleInput.value = d.title || "";
+    linkAuthorInput.value = d.author || "";
+    linkKeySelect.value = d.key || "";
+    keySource = d.keySource || "";
+    chordsAreSuggested = Boolean(d.chordsAreSuggested);
+    linkBpmInput.value = d.bpm || "";
+    linkMeterSelect.value = d.meter || "4";
+    linkTimedLines = d.lines;
+    nextLineCursor = d.cursor || 0;
+    syncParsedChordProFromTextarea();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function renderTapCueUI(): void {
@@ -801,6 +944,7 @@ function renderLinkTimingTable(): void {
     startInp.onchange = () => {
       const s = startInp.value === "" ? null : Math.max(0, parseFloat(startInp.value));
       linkTimedLines[idx] = applyLineTiming(linkTimedLines[idx], s, linkTimedLines[idx].endSec);
+      saveDraft();
     };
 
     const endInp = document.createElement("input");
@@ -813,6 +957,7 @@ function renderLinkTimingTable(): void {
     endInp.onchange = () => {
       const e = endInp.value === "" ? null : Math.max(0, parseFloat(endInp.value));
       linkTimedLines[idx] = applyLineTiming(linkTimedLines[idx], linkTimedLines[idx].startSec, e);
+      saveDraft();
     };
 
     const textDiv = document.createElement("div");
@@ -826,6 +971,7 @@ function renderLinkTimingTable(): void {
     row.append(num, startInp, endInp, textDiv);
     linkTimingRows.appendChild(row);
   });
+  saveDraft();
 }
 
 async function handleLoadLink(): Promise<void> {
@@ -919,6 +1065,7 @@ function handleTapTempo(): void {
   const bpm = computeTapTempoBpm(tapTimestampsSec);
   if (bpm !== null) {
     linkBpmInput.value = String(bpm);
+    saveDraft();
     tapTempoSub.textContent = `Đã đo: ${bpm} BPM (${tapTimestampsSec.length} nhịp)`;
   } else {
     tapTempoSub.textContent = "Bấm thêm vài nhịp đều tay...";
@@ -1013,7 +1160,8 @@ function handleUndoLastLine(): void {
 }
 
 function handleResetTimings(): void {
-  linkTimedLines = linkTimedLines.map((ln) => applyLineTiming(ln, null, null));
+  linkTimedLines = linkTimedLines.map((ln) => ({ ...applyLineTiming(ln, null, null), measured: false }));
+  renderWordReview();
   nextLineCursor = 0;
   toggleLocalClock(false);
   setLocalClock(0);
@@ -1034,6 +1182,9 @@ async function handleLinkRenderGuitar(): Promise<void> {
 
   const t0 = performance.now();
   try {
+    // Chưa dò được thì vẫn đánh đàn bằng giá trị tạm và nói rõ, không coi như đã dò
+    const bpmAssumed = !parseFloat(linkBpmInput.value);
+    const keyAssumed = !linkKeySelect.value;
     const bpm = parseFloat(linkBpmInput.value) || 84;
     const key = linkKeySelect.value || "C";
     const beatsPerBar = parseInt(linkMeterSelect.value, 10) || 4;
@@ -1045,6 +1196,8 @@ async function handleLinkRenderGuitar(): Promise<void> {
       key,
       beatsPerBar,
     });
+    analysis.tempoAssumed = bpmAssumed;
+    analysis.keyAssumed = keyAssumed;
     const analysisMs = Math.round(performance.now() - tAn0);
 
     const title = linkTitleInput.value.trim() || "Bài hát từ link";
@@ -1096,7 +1249,9 @@ async function handleLinkRenderGuitar(): Promise<void> {
     resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
     showBanner(
       infoBanner,
-      `Đã tạo xong đệm Guitar 6 dây thật (${analysis.measures.length} ô nhịp 4/4, ${analysis.tempoBpm} BPM) trong ${nextState.metrics.totalMs} ms!`,
+      `Đã tạo xong đệm Guitar 6 dây thật (${analysis.measures.length} ô nhịp 4/4, ${analysis.tempoBpm} BPM) trong ${nextState.metrics.totalMs} ms!` +
+        (bpmAssumed ? " Chưa có BPM nên đang đánh tạm ở 84 — hãy bấm Gõ nhịp để chỉnh." : "") +
+        (keyAssumed ? " Chưa dò được tông (đang tạm ghi C)." : ""),
     );
   } catch (err) {
     showBanner(errorBanner, err instanceof Error ? err.message : String(err));
@@ -1284,6 +1439,14 @@ btnAutoSuggestChords.addEventListener("click", () => {
     showBanner(errorBanner, "Hãy dán lời bài hát vào ô bên dưới trước khi bấm Tự gắn hợp âm.");
     return;
   }
+  if (keySource === "detected" && /\[[^\]]+\]/.test(raw)) {
+    if (!window.confirm("Ô lời đang có hợp âm dò từ file nhạc. Thay bằng hợp âm gợi ý?")) return;
+  }
+  chordsAreSuggested = true;
+  if (keySource === "lyrics") {
+    keySource = "";
+    linkKeySelect.value = "";
+  }
   const key = linkKeySelect.value || "C";
   const prog = (linkProgressionSelect.value as BalladProgressionId) || "sad_vi";
   linkChordproInput.value = autoSuggestChordsForPlainLyrics(raw, key, prog);
@@ -1291,10 +1454,21 @@ btnAutoSuggestChords.addEventListener("click", () => {
   showBanner(errorBanner, null);
   showBanner(
     infoBanner,
-    `Đã tự gắn hợp âm gợi ý theo tông ${key} lên toàn bộ lời (giữ nguyên 100% dấu tiếng Việt). Bạn nghe video và sửa lại những chỗ cần chỉnh nhé!`,
+    `Hợp âm gợi ý, có thể không đúng bài. ` +
+      (linkKeySelect.value
+        ? `Đã gắn theo tông ${key}. `
+        : "Chưa dò được tông nên tạm gắn theo vòng tông C — bạn có thể chọn tông rồi bấm lại. ") +
+      "Nghe video và sửa những chỗ cần chỉnh nhé!",
   );
 });
 linkChordproInput.addEventListener("input", syncParsedChordProFromTextarea);
+linkKeySelect.addEventListener("change", () => {
+  keySource = linkKeySelect.value ? "user" : "";
+  saveDraft();
+});
+for (const el of [linkBpmInput, linkTitleInput, linkAuthorInput, linkMeterSelect]) {
+  el.addEventListener("change", saveDraft);
+}
 linkRightsCheckbox.addEventListener("change", updateLinkRenderButtonState);
 
 // Dùng pointerdown cho 2 nút gõ nhịp & câu tiếp để không bị trễ cảm ứng trên điện thoại
@@ -1470,3 +1644,38 @@ updateLinkRenderButtonState();
 renderTapCueUI();
 void refreshEnvironmentStatus();
 void refreshSavedProjects();
+
+const restored = restoreDraft();
+if (restored) {
+  switchMode("link");
+  showBanner(infoBanner, "Đã khôi phục bài bạn đang làm dở.");
+  if (linkUrlInput.value) void handleLoadLink();
+}
+
+setupAutoLyrics({
+  getPlayer: () => (ytController && ytController.isReady() ? ytController : null),
+  hasText: () => Boolean(linkChordproInput.value.trim()),
+  decodeFile: decodeAudioFileTo44kStereo,
+  openLinkTab: () => switchMode("link"),
+  applyResult: (result) => {
+    toggleLocalClock(false);
+    setLocalClock(0);
+    linkTimedLines = result.lines;
+    nextLineCursor = result.lines.length;
+    chordsAreSuggested = false;
+    const a = result.analysis;
+    // Tông/BPM chỉ điền khi dò được thật từ file; không thì để trống
+    keySource = a ? "detected" : "";
+    linkKeySelect.value = a ? a.key : "";
+    linkBpmInput.value = a ? String(Math.round(a.tempoBpm * 2) / 2) : "";
+    tapTempoSub.textContent = "Bấm theo phách để tính BPM";
+    linkMeterSelect.value = a && a.timeSignature.startsWith("3") ? "3" : "4";
+    if (result.title) {
+      linkTitleInput.value = result.title;
+      linkAuthorInput.value = "";
+    }
+    linkChordproInput.value = linesToChordPro(result.lines);
+    syncParsedChordProFromTextarea();
+    showBanner(errorBanner, null);
+  },
+});

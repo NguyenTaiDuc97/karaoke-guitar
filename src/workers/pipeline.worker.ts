@@ -17,6 +17,8 @@ export interface WorkerRequest {
   sampleRate: number;
   skipDemucs?: boolean;
   prebuiltVocalsMono?: Float32Array;
+  /** "Tự lấy lời": tách từng khúc 60s cho nhẹ RAM, không dừng khi bài không phải 4/4. */
+  lyricsMode?: boolean;
 }
 
 export interface BackendCapabilities {
@@ -66,6 +68,12 @@ export type WorkerMessage =
       metrics: PerformanceMetrics;
     }
   | {
+      type: "lyrics_complete";
+      analysis: SongAnalysis | null;
+      vocalsMono: Float32Array;
+      sampleRate: number;
+    }
+  | {
       type: "error";
       message: string;
       stage: string;
@@ -74,6 +82,9 @@ export type WorkerMessage =
 let cachedProcessor: DemucsProcessor | null = null;
 let cachedModelId: string | null = null;
 let cachedCapabilities: BackendCapabilities | null = null;
+// Khi tách theo khúc, quy tiến độ của từng khúc về tiến độ cả bài
+let chunkIndex = 0;
+let chunkCount = 1;
 
 function readHeapMb(): number | null {
   const perf = performance as Performance & {
@@ -220,12 +231,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             },
             onProgress: (info: { progress: number; currentSegment: number; totalSegments: number }) => {
               segmentsProcessed = info.currentSegment;
-              const pct = Math.min(99, Math.max(1, Math.round(info.progress * 100)));
+              const pct = Math.min(99, Math.max(1, Math.round(((chunkIndex + info.progress) / chunkCount) * 100)));
               self.postMessage({
                 type: "progress",
                 stage: "separate",
                 percent: pct,
-                detail: `Đang tách giọng hát (${activeProvider.toUpperCase()}): đoạn ${info.currentSegment}/${Math.max(1, info.totalSegments)} (${pct}%)`,
+                detail:
+                  chunkCount > 1
+                    ? `Đang tách giọng hát (${activeProvider.toUpperCase()}): khúc ${chunkIndex + 1}/${chunkCount} (${pct}%)`
+                    : `Đang tách giọng hát (${activeProvider.toUpperCase()}): đoạn ${info.currentSegment}/${Math.max(1, info.totalSegments)} (${pct}%)`,
                 heapMb: trackHeap(),
               } satisfies WorkerMessage);
             },
@@ -276,29 +290,44 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       currentStage = "separate";
       const tSepStart = performance.now();
       const minSamples = CONSTANTS.TRAINING_SAMPLES;
-      let inLeft = req.left;
-      let inRight = req.right;
-      if (totalSamples < minSamples) {
-        inLeft = new Float32Array(minSamples);
-        inRight = new Float32Array(minSamples);
-        inLeft.set(req.left);
-        inRight.set(req.right);
-      }
-
-      const stems = await cachedProcessor.separate(inLeft, inRight);
-      separationMs = Math.round(performance.now() - tSepStart);
-      trackHeap();
 
       // Gom phần nhạc không lời = drums + bass + other, và giọng = vocals (cắt đúng độ dài gốc)
       vocalsMono = new Float32Array(totalSamples);
       accMono = new Float32Array(totalSamples);
-      for (let i = 0; i < totalSamples; i++) {
-        vocalsMono[i] = 0.5 * (stems.vocals.left[i] + stems.vocals.right[i]);
-        const d = 0.5 * (stems.drums.left[i] + stems.drums.right[i]);
-        const b = 0.5 * (stems.bass.left[i] + stems.bass.right[i]);
-        const o = 0.5 * (stems.other.left[i] + stems.other.right[i]);
-        accMono[i] = d + b + o;
+      const step = req.lyricsMode ? 60 * req.sampleRate : totalSamples;
+      const overlap = req.lyricsMode ? req.sampleRate : 0;
+      chunkCount = Math.max(1, Math.ceil(totalSamples / step));
+
+      for (chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+        const keepFrom = chunkIndex * step;
+        const keepTo = Math.min(totalSamples, keepFrom + step);
+        const from = Math.max(0, keepFrom - overlap);
+        const to = Math.min(totalSamples, keepTo + overlap);
+        let inLeft = req.left.subarray(from, to);
+        let inRight = req.right.subarray(from, to);
+        if (inLeft.length < minSamples) {
+          const l = new Float32Array(minSamples);
+          const r = new Float32Array(minSamples);
+          l.set(inLeft);
+          r.set(inRight);
+          inLeft = l;
+          inRight = r;
+        }
+
+        const stems = await cachedProcessor.separate(inLeft, inRight);
+        trackHeap();
+        for (let i = keepFrom; i < keepTo; i++) {
+          const k = i - from;
+          vocalsMono[i] = 0.5 * (stems.vocals.left[k] + stems.vocals.right[k]);
+          const d = 0.5 * (stems.drums.left[k] + stems.drums.right[k]);
+          const b = 0.5 * (stems.bass.left[k] + stems.bass.right[k]);
+          const o = 0.5 * (stems.other.left[k] + stems.other.right[k]);
+          accMono[i] = d + b + o;
+        }
       }
+      chunkIndex = 0;
+      chunkCount = 1;
+      separationMs = Math.round(performance.now() - tSepStart);
     }
 
     // 3. Phân tích nhịp, kiểm tra nhịp 4/4, dò tông và hợp âm bằng JavaScript thuần
@@ -310,6 +339,28 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       detail: "Đang dò nhịp 4/4, tông bài hát và nhận diện hợp âm (Chroma + Viterbi)...",
       heapMb: trackHeap(),
     } satisfies WorkerMessage);
+
+    if (req.lyricsMode) {
+      let detected: SongAnalysis | null = null;
+      // Sau khi tách mà gần như không còn nhạc đệm (hát chay) thì không có hợp âm/tông/BPM để dò
+      let accPower = 0;
+      let vocalPower = 0;
+      for (let i = 0; i < totalSamples; i++) {
+        accPower += accMono[i] * accMono[i];
+        vocalPower += vocalsMono[i] * vocalsMono[i];
+      }
+      const hasAccompaniment = req.skipDemucs || accPower > vocalPower * 0.01;
+      try {
+        if (hasAccompaniment) detected = analyzeAccompanimentPcm(accMono, req.sampleRate, { enforce44: false });
+      } catch {
+        detected = null; // Đoạn quá ngắn/không có phách: vẫn trả giọng để ghi lời
+      }
+      self.postMessage(
+        { type: "lyrics_complete", analysis: detected, vocalsMono, sampleRate: req.sampleRate } satisfies WorkerMessage,
+        [vocalsMono.buffer],
+      );
+      return;
+    }
 
     const tAnStart = performance.now();
     const analysis = analyzeAccompanimentPcm(accMono, req.sampleRate, { enforce44: true });

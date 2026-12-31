@@ -8,7 +8,7 @@ Mọi mô hình AI, mẫu âm thanh guitar, phông chữ và thư viện JavaScr
 |---|---|---|---|---|
 | Tách giọng hát (ưu tiên WebGPU FP16) | **HTDemucs FP16 ONNX** (`kreiners/htdemucs-fp16-web-onnx`) chuyển từ Meta `facebookresearch/demucs` | **MIT** | **Có** | ~87,5 MB, tải trực tiếp từ Hugging Face ở lần đầu và lưu trong Cache API trình duyệt (không commit vào repo). |
 | Tách giọng hát (dự phòng FP32/WASM) | **HTDemucs Embedded ONNX** (`timcsy/demucs-web-onnx`) chuyển từ Meta `facebookresearch/demucs` | **MIT** | **Có** | ~172 MB, tự dùng khi trình duyệt không hỗ trợ `shader-f16` hoặc chạy WASM. |
-| Nhận diện lời tiếng Việt (Bước 2) | **Whisper ONNX** qua **Transformers.js** (`@huggingface/transformers`) | **MIT** (trọng số Whisper) / **Apache-2.0** (Transformers.js) | **Có** | Tải trực tiếp từ Hugging Face và lưu trong trình duyệt. |
+| Nhận diện lời tiếng Việt | **Whisper ONNX** (`onnx-community/whisper-{tiny,base,small}_timestamped`) qua **Transformers.js** (`@huggingface/transformers` 3.8.1) | **MIT** (trọng số Whisper) / **Apache-2.0** (Transformers.js) | **Có** | Tải trực tiếp từ Hugging Face và lưu trong trình duyệt. |
 | Mẫu âm thanh Guitar mộc | 13 nốt đơn Acoustic Steel Guitar trích từ **FluidR3_GM.sf2** (`public/samples/guitar/guitar_*.ogg`, tổng ~316 KB) | **MIT** | **Có** | Copyright © 2000–2002, 2008 Frank Wen; © 2008 Toby Smithe. Giữ nguyên thông báo MIT tại `public/samples/guitar/LICENSE-FluidR3_GM.txt`. |
 | Phông chữ hiển thị tiếng Việt | **Be Vietnam Pro** (`public/fonts/BeVietnamPro-*.ttf`) | **SIL OFL 1.1** | **Có** | Hỗ trợ dấu tiếng Việt rõ nét; giữ nguyên `OFL.txt` đi kèm. |
 

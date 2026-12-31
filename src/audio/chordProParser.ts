@@ -25,6 +25,7 @@ export interface TimedLyricWord {
   text: string;
   start: number;
   end: number;
+  uncertain?: boolean; // Máy nghe chưa chắc -> tô vàng
 }
 
 export interface TimedLyricLine {
@@ -34,6 +35,7 @@ export interface TimedLyricLine {
   startSec: number | null;
   endSec: number | null;
   words: TimedLyricWord[];
+  measured?: boolean; // Mốc từng chữ đo từ âm thanh thật (không phải chia đều)
 }
 
 const BRACKET_CHORD_RE = /\[([^\]]+)\]/g;
@@ -355,11 +357,24 @@ export function applyLineTiming(
 ): TimedLyricLine {
   const wordsText = line.words.length > 0 ? line.words.map((w) => w.text) : line.plainText.split(/\s+/).filter(Boolean);
   if (startSec !== null && endSec !== null && endSec > startSec) {
+    // Mốc đo thật: co giãn theo đầu/cuối câu mới chứ không chia đều lại
+    if (line.measured && line.startSec !== null && line.endSec !== null && line.endSec > line.startSec) {
+      const oldStart = line.startSec;
+      const k = (endSec - startSec) / (line.endSec - oldStart);
+      const map = (t: number) => Math.round((startSec + (t - oldStart) * k) * 1000) / 1000;
+      return {
+        ...line,
+        startSec: Math.round(startSec * 1000) / 1000,
+        endSec: Math.round(endSec * 1000) / 1000,
+        words: line.words.map((w) => ({ ...w, start: map(w.start), end: map(w.end) })),
+      };
+    }
     return {
       ...line,
       startSec: Math.round(startSec * 1000) / 1000,
       endSec: Math.round(endSec * 1000) / 1000,
       words: distributeWordsEvenly(wordsText, startSec, endSec),
+      measured: false,
     };
   }
   return {
