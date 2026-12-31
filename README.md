@@ -2,15 +2,23 @@
 
 Ứng dụng tạo nhạc đệm guitar mộc Ballad 4/4 và video karaoke **ngay trong trình duyệt Chrome / Edge**, **không cần cài Python, FFmpeg hay bất kỳ phần mềm nào**. Toàn bộ file nhạc và lời bài hát được xử lý tại chỗ trên máy bạn, không gửi lên máy chủ.
 
-> **Trạng thái hiện tại:** Hoàn thành **Bước 1** (nhận file nhạc bằng kéo thả / chọn file / `Ctrl+V` → tách giọng bằng Demucs ONNX trong Web Worker → dò nhịp 4/4, tông & hợp âm bằng JavaScript thuần → đánh lại guitar 6 dây thật bằng Web Audio → nghe `guitar.wav`, `compare.wav` và đo thời gian + RAM thực tế).
+> **Trạng thái hiện tại:** Hoàn thành **Bước 1** với **2 chế độ song song**:
+> 1. **Đưa file nhạc:** kéo thả / chọn file / `Ctrl+V` → tách giọng bằng Demucs ONNX trong Web Worker → dò nhịp 4/4, tông & hợp âm JS → đánh lại guitar 6 dây thật (`guitar.wav` + `compare.wav`) và đo thời gian + RAM thực tế.
+> 2. **Làm từ link (không cần file nhạc — dùng tốt trên điện thoại):** dán link YouTube (phát qua YouTube IFrame Player API chính thức, tự điền tên bài, không tải/trích âm thanh) hoặc link tải file nhạc trực tiếp; dán lời có hợp âm `[Am]lời [F]bài hát`, bấm nút lớn **Gõ nhịp** & **Câu tiếp** (kèm **Lùi 5 giây**, **Làm lại câu vừa rồi**) rồi đánh lại đệm guitar 6 dây thật.
 
 ---
 
 ## 1. Cách sử dụng
 
-1. Mở link GitHub Pages của ứng dụng bằng **Chrome** hoặc **Edge** bản mới (khuyến nghị bật tăng tốc phần cứng để dùng **WebGPU** cho nhanh).
-2. Đưa file nhạc (`MP3`, `WAV`, `M4A`, `OGG`) bằng cách **kéo thả**, **bấm chọn file**, hoặc copy file rồi nhấn **`Ctrl+V`** (hoặc bấm nút **"Chạy nhạc thử tự tạo"** để thử ngay mà không cần file nhạc).
-3. Tích ô xác nhận **"Tôi có quyền sử dụng bài hát này"** và bấm **Bắt đầu**.
+1. Mở link GitHub Pages của ứng dụng bằng **Chrome** hoặc **Edge** trên máy tính hoặc điện thoại:
+   - https://nguyentaiduc97.github.io/karaoke-guitar/
+2. Chọn 1 trong 2 chế độ:
+   - **Tab "Đưa file nhạc":** đưa file `MP3/WAV/M4A/OGG` bằng kéo thả, chọn file, `Ctrl+V`, hoặc bấm *"Chạy nhạc thử tự tạo"*. Tích xác nhận bản quyền và bấm **Bắt đầu**.
+   - **Tab "Làm từ link (không cần file nhạc)":**
+     - Dán link YouTube (phát nhúng chính thức, không che/ẩn) hoặc link tải file trực tiếp (link Zing MP3 / Spotify / NhacCuaTui sẽ bị từ chối rõ ràng).
+     - Dán lời có hợp âm dạng `[Am]lời [F]bài hát`, chọn tông/nhịp.
+     - Bấm nút lớn **Gõ nhịp** theo phách để tính tốc độ BPM, bấm **Câu tiếp** mỗi khi bắt đầu câu hát (có nút **Lùi 5 giây** và **Làm lại câu vừa rồi**).
+     - Tích *"Tôi có quyền sử dụng bài hát này"* rồi bấm **Đánh lại đệm Guitar**.
 4. **Lần đầu tiên** trình duyệt sẽ tự tải model tách giọng **HTDemucs ONNX** từ Hugging Face (~88 MB nếu có WebGPU FP16, hoặc ~172 MB nếu dùng FP32/WASM) kèm thanh tiến độ dung lượng, rồi lưu sẵn trong bộ nhớ trình duyệt để những lần sau không phải tải lại.
 5. Sau khi xong:
    - Nghe trực tiếp hoặc tải về **`guitar.wav`** (đệm guitar 6 dây thật) và **`compare.wav`** (tai trái = guitar, tai phải = giọng gốc, chỉ để kiểm tra nội bộ).

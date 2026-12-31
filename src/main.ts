@@ -1,16 +1,26 @@
 /**
- * Giao diện chính Bước 1 — chạy 100% trong trình duyệt (GitHub Pages).
- * Nhận file nhạc (kéo thả, chọn file, Ctrl+V) -> tách giọng Demucs ONNX trong Web Worker
- * -> dò nhịp 4/4 & hợp âm JS -> phát tiếng guitar 6 dây thật + đo thời gian & RAM.
+ * Giao diện chính Karaoke Guitar — chạy 100% trên trình duyệt (GitHub Pages).
+ * Chế độ 1: Đưa file nhạc (kéo thả / chọn file / Ctrl+V) -> Demucs ONNX -> dò hợp âm -> guitar Web Audio.
+ * Chế độ 2: Làm từ link (YouTube IFrame chính thức / link tải trực tiếp) + nhập [Hợp âm]lời + Gõ nhịp & Câu tiếp.
  */
 
 import { clearAllCachedModels, getCachedModelsSummary } from "./ai/modelCache";
 import { SongAnalysis } from "./audio/analyzer";
 import { generateBallad44Notes, MeasureChord } from "./audio/balladGenerator";
+import {
+  applyLineTiming,
+  buildSongAnalysisFromTimedLyrics,
+  computeTapTempoBpm,
+  createInitialTimedLines,
+  parseChordProLyrics,
+  TimedLyricLine,
+} from "./audio/chordProParser";
 import { renderGuitarTrackOffline } from "./audio/guitarSynth";
+import { classifyInputLink } from "./audio/linkClassifier";
 import { generateSyntheticBallad44, SYNTH_44_CHORDS } from "./audio/syntheticSong";
-import { parseChordSymbol, transposeChord } from "./audio/voicings";
+import { NOTE_NAMES_SHARP, parseChordSymbol, transposeChord } from "./audio/voicings";
 import { buildComparisonWav, encodeWavPcm16 } from "./audio/wavEncoder";
+import { YouTubeEmbedController } from "./media/youtubePlayer";
 import {
   deleteProjectFromBrowser,
   exportProjectJsonBlob,
@@ -23,11 +33,19 @@ import type { PerformanceMetrics, WorkerMessage } from "./workers/pipeline.worke
 
 const BLOCKED_STREAM_HOSTS = /(youtube\.com|youtu\.be|zingmp3\.vn|spotify\.com|nhaccuatui\.com)/i;
 
+const SAMPLE_CHORDPRO = `[C]Chiều nay mưa rơi trên [G]phố vắng
+[Am]Tiếng đàn êm dịu vang [Em]trong đêm
+[F]Gửi theo làn gió lời [C]yêu thương
+[Dm]Hát vang giai điệu giữa [G]bình yên`;
+
 interface ActiveSessionState {
   projectId: string;
   title: string;
+  author: string;
+  sourceMode: "file" | "link";
   analysis: SongAnalysis;
-  vocalsMono: Float32Array;
+  timedLines?: TimedLyricLine[];
+  vocalsMono: Float32Array | null;
   sampleRate: number;
   transposeSemitones: number;
   metrics: PerformanceMetrics & {
@@ -43,6 +61,7 @@ interface ActiveSessionState {
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+// Header & banners
 const pillBackend = $<HTMLSpanElement>("pill-backend");
 const pillCoi = $<HTMLSpanElement>("pill-coi");
 const pillCache = $<HTMLSpanElement>("pill-cache");
@@ -50,6 +69,13 @@ const backendWarning = $<HTMLDivElement>("backend-warning");
 const errorBanner = $<HTMLDivElement>("error-banner");
 const infoBanner = $<HTMLDivElement>("info-banner");
 
+// Mode tabs
+const tabFile = $<HTMLButtonElement>("tab-file");
+const tabLink = $<HTMLButtonElement>("tab-link");
+const paneFile = $<HTMLDivElement>("pane-file");
+const paneLink = $<HTMLDivElement>("pane-link");
+
+// Mode 1 (File) controls
 const dropzone = $<HTMLDivElement>("dropzone");
 const fileInput = $<HTMLInputElement>("file-input");
 const fileChosen = $<HTMLDivElement>("file-chosen");
@@ -58,36 +84,80 @@ const btnStart = $<HTMLButtonElement>("btn-start");
 const btnSynthetic = $<HTMLButtonElement>("btn-synthetic");
 const btnClearCache = $<HTMLButtonElement>("btn-clear-cache");
 const importProjectInput = $<HTMLInputElement>("import-project-input");
-
 const savedProjectsWrap = $<HTMLDivElement>("saved-projects-wrap");
 const savedProjectsList = $<HTMLDivElement>("saved-projects-list");
-
 const progressCard = $<HTMLElement>("progress-card");
 const progressFill = $<HTMLDivElement>("progress-fill");
 const progressText = $<HTMLParagraphElement>("progress-text");
 const progressSubtext = $<HTMLParagraphElement>("progress-subtext");
 const progressTimer = $<HTMLSpanElement>("progress-timer");
 
+// Mode 2 (Link) controls
+const linkUrlInput = $<HTMLInputElement>("link-url-input");
+const btnLoadLink = $<HTMLButtonElement>("btn-load-link");
+const ytPlayerWrap = $<HTMLDivElement>("yt-player-wrap");
+const ytPlayerHost = $<HTMLDivElement>("yt-player-host");
+const btnFillSampleLyrics = $<HTMLButtonElement>("btn-fill-sample-lyrics");
+const linkTitleInput = $<HTMLInputElement>("link-title-input");
+const linkAuthorInput = $<HTMLInputElement>("link-author-input");
+const linkKeySelect = $<HTMLSelectElement>("link-key-select");
+const linkBpmInput = $<HTMLInputElement>("link-bpm-input");
+const linkMeterSelect = $<HTMLSelectElement>("link-meter-select");
+const linkChordproInput = $<HTMLTextAreaElement>("link-chordpro-input");
+const linkChordWarn = $<HTMLDivElement>("link-chord-warn");
+const linkParsedPreview = $<HTMLDivElement>("link-parsed-preview");
+const linkParsedSummary = $<HTMLDivElement>("link-parsed-summary");
+const linkParsedLines = $<HTMLDivElement>("link-parsed-lines");
+const tapClockPill = $<HTMLSpanElement>("tap-clock-pill");
+const btnLocalClockToggle = $<HTMLButtonElement>("btn-local-clock-toggle");
+const tapCueStatus = $<HTMLDivElement>("tap-cue-status");
+const tapCueCurrent = $<HTMLDivElement>("tap-cue-current");
+const tapCueNext = $<HTMLDivElement>("tap-cue-next");
+const btnTapTempo = $<HTMLButtonElement>("btn-tap-tempo");
+const tapTempoSub = $<HTMLSpanElement>("tap-tempo-sub");
+const btnTapNextLine = $<HTMLButtonElement>("btn-tap-next-line");
+const tapNextLabel = $<HTMLSpanElement>("tap-next-label");
+const tapNextSub = $<HTMLSpanElement>("tap-next-sub");
+const btnSeekBack5 = $<HTMLButtonElement>("btn-seek-back5");
+const btnUndoLine = $<HTMLButtonElement>("btn-undo-line");
+const btnResetTimings = $<HTMLButtonElement>("btn-reset-timings");
+const linkTimingWrap = $<HTMLDivElement>("link-timing-wrap");
+const linkTimingRows = $<HTMLDivElement>("link-timing-rows");
+const linkRightsCheckbox = $<HTMLInputElement>("link-rights-checkbox");
+const btnLinkRenderGuitar = $<HTMLButtonElement>("btn-link-render-guitar");
+
+// Shared Result controls
 const resultCard = $<HTMLElement>("result-card");
 const resultTitle = $<HTMLHeadingElement>("result-title");
 const resultMeta = $<HTMLParagraphElement>("result-meta");
 const transposeSelect = $<HTMLSelectElement>("transpose-select");
 const audioGuitar = $<HTMLAudioElement>("audio-guitar");
 const audioCompare = $<HTMLAudioElement>("audio-compare");
+const comparePlayerBox = $<HTMLDivElement>("compare-player-box");
 const dlGuitar = $<HTMLAnchorElement>("dl-guitar");
 const dlCompare = $<HTMLAnchorElement>("dl-compare");
 const chordsGrid = $<HTMLDivElement>("chords-grid");
 const metricsGrid = $<HTMLDivElement>("metrics-grid");
-
 const btnRerenderChords = $<HTMLButtonElement>("btn-rerender-chords");
 const btnSaveBrowser = $<HTMLButtonElement>("btn-save-browser");
 const btnExportJson = $<HTMLButtonElement>("btn-export-json");
 const btnCopyMetrics = $<HTMLButtonElement>("btn-copy-metrics");
 
+// App state
+let currentMode: "file" | "link" = "file";
 let selectedFile: File | null = null;
 let isRunning = false;
 let activeState: ActiveSessionState | null = null;
 let workerInstance: Worker | null = null;
+
+// Link mode state
+let ytController: YouTubeEmbedController | null = null;
+let linkTimedLines: TimedLyricLine[] = [];
+let nextLineCursor = 0; // Chỉ số câu tiếp theo sẽ được gõ mốc (0..linkTimedLines.length)
+let tapTimestampsSec: number[] = [];
+let localClockRunning = false;
+let localClockAccumSec = 0;
+let localClockLastPerf = 0;
 
 function readMainHeapMb(): number | null {
   const perf = performance as Performance & {
@@ -114,12 +184,33 @@ function showBanner(el: HTMLDivElement, msg: string | null): void {
   }
 }
 
+function formatClock(sec: number): string {
+  const s = Math.max(0, sec);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  return `${mins}:${rem < 10 ? "0" : ""}${rem.toFixed(1)}`;
+}
+
+function switchMode(mode: "file" | "link"): void {
+  currentMode = mode;
+  tabFile.classList.toggle("active", mode === "file");
+  tabLink.classList.toggle("active", mode === "link");
+  paneFile.classList.toggle("hidden", mode !== "file");
+  paneLink.classList.toggle("hidden", mode !== "link");
+  showBanner(errorBanner, null);
+}
+
 function updateStartButtonState(): void {
   btnStart.disabled = isRunning || !selectedFile || !rightsCheckbox.checked;
   btnSynthetic.disabled = isRunning;
 }
 
-function populateTransposeOptions(): void {
+function updateLinkRenderButtonState(): void {
+  const hasLines = linkTimedLines.length > 0;
+  btnLinkRenderGuitar.disabled = isRunning || !hasLines || !linkRightsCheckbox.checked;
+}
+
+function populateSelects(): void {
   transposeSelect.innerHTML = "";
   for (let s = -6; s <= 6; s++) {
     const opt = document.createElement("option");
@@ -128,14 +219,28 @@ function populateTransposeOptions(): void {
     if (s === 0) opt.selected = true;
     transposeSelect.appendChild(opt);
   }
+
+  linkKeySelect.innerHTML = "";
+  for (const root of NOTE_NAMES_SHARP) {
+    for (const q of ["", "m"]) {
+      const opt = document.createElement("option");
+      opt.value = `${root}${q}`;
+      opt.textContent = q === "m" ? `${root}m (Thứ)` : `${root} (Trưởng)`;
+      linkKeySelect.appendChild(opt);
+    }
+  }
+  linkKeySelect.value = "C";
 }
 
 async function refreshEnvironmentStatus(): Promise<void> {
-  // 1. Kiểm tra WebGPU
   let hasWebGpu = false;
   let hasF16 = false;
   try {
-    const navGpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: Set<string> } | null> } }).gpu;
+    const navGpu = (
+      navigator as Navigator & {
+        gpu?: { requestAdapter(): Promise<{ features: Set<string> } | null> };
+      }
+    ).gpu;
     if (navGpu) {
       const adapter = await navGpu.requestAdapter();
       if (adapter) {
@@ -148,28 +253,26 @@ async function refreshEnvironmentStatus(): Promise<void> {
   }
 
   if (hasWebGpu) {
-    pillBackend.textContent = hasF16 ? "WebGPU: Sẵn sàng (FP16 nhanh)" : "WebGPU: Sẵn sàng (FP32)";
+    pillBackend.textContent = hasF16 ? "WebGPU: Sẵn sàng (FP16)" : "WebGPU: Sẵn sàng (FP32)";
     pillBackend.className = "pill ok";
     showBanner(backendWarning, null);
   } else {
-    pillBackend.textContent = "Chế độ: WASM CPU (chậm hơn)";
+    pillBackend.textContent = "WASM CPU (chậm hơn)";
     pillBackend.className = "pill warn";
     showBanner(
       backendWarning,
-      "Trình duyệt chưa hỗ trợ WebGPU nên ứng dụng sẽ chạy bằng WASM (CPU) — bước tách giọng sẽ chậm hơn. Khuyến nghị dùng Chrome hoặc Edge bản mới có bật tăng tốc phần cứng.",
+      "Trình duyệt chưa hỗ trợ WebGPU nên chế độ Đưa file nhạc sẽ chạy bằng WASM CPU (chậm hơn). Mẹo: chế độ 'Làm từ link' không cần tách nhạc nên chạy rất nhanh trên cả điện thoại.",
     );
   }
 
-  // 2. Kiểm tra COOP/COEP
   if (window.crossOriginIsolated) {
-    pillCoi.textContent = "COOP/COEP: Đã bật (WASM đa luồng)";
+    pillCoi.textContent = "COOP/COEP: Bật";
     pillCoi.className = "pill ok";
   } else {
-    pillCoi.textContent = "COOP/COEP: Chưa bật (WASM 1 luồng)";
+    pillCoi.textContent = "COOP/COEP: Tắt (1 luồng)";
     pillCoi.className = "pill warn";
   }
 
-  // 3. Kiểm tra model AI đã lưu trong trình duyệt chưa
   const cached = await getCachedModelsSummary();
   if (cached.length > 0) {
     const desc = cached.map((c) => `${c.id} (${c.sizeMb} MB)`).join(", ");
@@ -177,7 +280,7 @@ async function refreshEnvironmentStatus(): Promise<void> {
     pillCache.className = "pill ok";
     btnClearCache.classList.remove("hidden");
   } else {
-    pillCache.textContent = "Model AI: Chưa tải (tải 1 lần ở lần đầu)";
+    pillCache.textContent = "Model AI: Chưa tải";
     pillCache.className = "pill";
     btnClearCache.classList.add("hidden");
   }
@@ -225,18 +328,18 @@ function setSelectedAudioFile(file: File): void {
   fileChosen.textContent = `Đã chọn: ${file.name} (${mb} MB)`;
   fileChosen.classList.remove("hidden");
   showBanner(errorBanner, null);
-  showBanner(infoBanner, null);
   updateStartButtonState();
 }
 
-/** Giải mã file nhạc (MP3/WAV/M4A/OGG) về 44.1kHz stereo bằng Web Audio API ngay trên trình duyệt. */
 async function decodeAudioFileTo44kStereo(file: File): Promise<{
   left: Float32Array;
   right: Float32Array;
   sampleRate: number;
 }> {
   const ab = await file.arrayBuffer();
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx({ sampleRate: 44100 });
   try {
     const decoded = await ctx.decodeAudioData(ab);
@@ -277,20 +380,27 @@ async function renderGuitarAndBindPlayers(state: ActiveSessionState): Promise<nu
   });
   const rendered = await renderGuitarTrackOffline(notes, state.analysis.durationSec, state.sampleRate);
   const guitarWav = encodeWavPcm16(rendered.left, rendered.right, rendered.sampleRate);
-  const compareWav = buildComparisonWav(rendered.mono, state.vocalsMono, rendered.sampleRate);
 
   if (state.guitarBlobUrl) URL.revokeObjectURL(state.guitarBlobUrl);
   if (state.compareBlobUrl) URL.revokeObjectURL(state.compareBlobUrl);
 
   state.guitarBlobUrl = URL.createObjectURL(guitarWav);
-  state.compareBlobUrl = URL.createObjectURL(compareWav);
-
   audioGuitar.src = state.guitarBlobUrl;
-  audioCompare.src = state.compareBlobUrl;
   dlGuitar.href = state.guitarBlobUrl;
   dlGuitar.download = `${state.title}_guitar.wav`;
-  dlCompare.href = state.compareBlobUrl;
-  dlCompare.download = `${state.title}_compare.wav`;
+
+  if (state.vocalsMono && state.vocalsMono.length > 0) {
+    const compareWav = buildComparisonWav(rendered.mono, state.vocalsMono, rendered.sampleRate);
+    state.compareBlobUrl = URL.createObjectURL(compareWav);
+    audioCompare.src = state.compareBlobUrl;
+    dlCompare.href = state.compareBlobUrl;
+    dlCompare.download = `${state.title}_compare.wav`;
+    comparePlayerBox.classList.remove("hidden");
+  } else {
+    state.compareBlobUrl = null;
+    audioCompare.removeAttribute("src");
+    comparePlayerBox.classList.add("hidden");
+  }
 
   return Math.round(performance.now() - t0);
 }
@@ -327,27 +437,23 @@ function renderMetricsPanel(state: ActiveSessionState): void {
       ? `${transposeChord(state.analysis.key, state.transposeSemitones)} (đổi ${state.transposeSemitones > 0 ? "+" : ""}${state.transposeSemitones} từ ${state.analysis.key})`
       : state.analysis.key;
 
-  resultTitle.textContent = `Kết quả Bước 1: ${state.title}`;
-  resultMeta.textContent = `Nhịp: ${state.analysis.timeSignature} • Tốc độ: ${state.analysis.tempoBpm.toFixed(1)} BPM • Tông: ${effKey} • ${state.analysis.measures.length} ô nhịp`;
+  const timedCount = state.timedLines ? state.timedLines.filter((l) => l.startSec !== null).length : 0;
+  resultTitle.textContent = `Kết quả đệm Guitar: ${state.title}`;
+  resultMeta.textContent =
+    `Nhịp: ${state.analysis.timeSignature} • Tốc độ: ${state.analysis.tempoBpm.toFixed(1)} BPM • Tông: ${effKey} • ${state.analysis.measures.length} ô nhịp` +
+    (state.sourceMode === "link" ? ` • ${timedCount}/${state.timedLines?.length ?? 0} câu đã gắn mốc` : "");
 
   const items: Array<[string, string]> = [
-    ["Chế độ chạy AI", m.backendLabel],
-    ["Model tách giọng", `${m.modelLabel}`],
-    ["Tải model AI", m.modelFromCache ? `Từ bộ nhớ trình duyệt (${m.modelSizeMb} MB)` : `Tải mới ${m.modelSizeMb} MB`],
-    ["Thời lượng bài hát", `${m.audioDurationSec} giây (${m.segmentsProcessed} đoạn)`],
-    ["Giải mã nhạc", `${(m.decodeMs / 1000).toFixed(2)} giây`],
-    ["Nạp / tải model", `${(m.modelLoadMs / 1000).toFixed(2)} giây`],
-    ["Tách giọng Demucs", `${(m.separationMs / 1000).toFixed(2)} giây`],
-    ["Dò nhịp & hợp âm (JS)", `${m.analysisMs} ms`],
+    ["Chế độ tạo bài", state.sourceMode === "link" ? "Làm từ link (không tải nhạc)" : m.backendLabel],
+    ["Model tách giọng", m.modelLabel],
+    ["Thời lượng đệm guitar", `${m.audioDurationSec} giây`],
+    ["Tách giọng Demucs", state.sourceMode === "link" ? "Không cần (0s)" : `${(m.separationMs / 1000).toFixed(2)} giây`],
+    ["Dò/dựng hợp âm (JS)", `${m.analysisMs} ms`],
     ["Đánh lại Guitar (Web Audio)", `${m.guitarRenderMs} ms`],
     ["TỔNG THỜI GIAN", `${(m.totalMs / 1000).toFixed(2)} giây`],
     [
       "RAM JS đỉnh (Worker / Trang)",
-      `${m.workerPeakHeapMb !== null ? `${m.workerPeakHeapMb} MB` : "Không đọc được"} / ${m.mainPeakHeapMb !== null ? `${m.mainPeakHeapMb} MB` : "Không đọc được"}`,
-    ],
-    [
-      "COOP/COEP & RAM máy",
-      `${m.crossOriginIsolated ? `Bật (${m.wasmThreads} luồng)` : "Tắt (1 luồng)"} • ${m.deviceMemoryGb ? `~${m.deviceMemoryGb} GB` : "Ẩn"}`,
+      `${m.workerPeakHeapMb !== null ? `${m.workerPeakHeapMb} MB` : "N/A"} / ${m.mainPeakHeapMb !== null ? `${m.mainPeakHeapMb} MB` : "N/A"}`,
     ],
   ];
 
@@ -362,14 +468,12 @@ function renderMetricsPanel(state: ActiveSessionState): void {
   }
 }
 
-async function runPipeline(params: {
+async function runFilePipeline(params: {
   title: string;
   left: Float32Array;
   right: Float32Array;
   sampleRate: number;
   decodeMs: number;
-  skipDemucs?: boolean;
-  prebuiltVocalsMono?: Float32Array;
 }): Promise<void> {
   isRunning = true;
   updateStartButtonState();
@@ -392,7 +496,8 @@ async function runPipeline(params: {
   const timerId = window.setInterval(() => {
     const sec = ((performance.now() - tStartAll) / 1000).toFixed(1);
     const curHeap = trackMainHeap();
-    progressTimer.textContent = curHeap !== null ? `${sec} giây • RAM trang: ${curHeap} MB` : `${sec} giây`;
+    progressTimer.textContent =
+      curHeap !== null ? `${sec} giây • RAM trang: ${curHeap} MB` : `${sec} giây`;
   }, 250);
 
   try {
@@ -406,14 +511,12 @@ async function runPipeline(params: {
       worker.onmessage = (ev: MessageEvent<WorkerMessage>) => {
         const msg = ev.data;
         if (msg.type === "capabilities") {
-          if (msg.capabilities.warningVi) {
-            showBanner(backendWarning, msg.capabilities.warningVi);
-          }
+          if (msg.capabilities.warningVi) showBanner(backendWarning, msg.capabilities.warningVi);
         } else if (msg.type === "progress") {
           let overallPct = 5;
           if (msg.stage === "download") overallPct = Math.round(5 + msg.percent * 0.25);
           else if (msg.stage === "load_model") overallPct = 32;
-          else if (msg.stage === "separate") overallPct = Math.round(35 + msg.percent * 0.50);
+          else if (msg.stage === "separate") overallPct = Math.round(35 + msg.percent * 0.5);
           else if (msg.stage === "analyze") overallPct = 88;
           progressFill.style.width = `${overallPct}%`;
           progressText.textContent = msg.detail;
@@ -432,9 +535,6 @@ async function runPipeline(params: {
       };
       worker.onerror = (err) => reject(new Error(err.message || "Lỗi trong Web Worker."));
 
-      const transfer: Transferable[] = [params.left.buffer, params.right.buffer];
-      if (params.prebuiltVocalsMono) transfer.push(params.prebuiltVocalsMono.buffer);
-
       worker.postMessage(
         {
           type: "run_stage1",
@@ -442,20 +542,19 @@ async function runPipeline(params: {
           left: params.left,
           right: params.right,
           sampleRate: params.sampleRate,
-          skipDemucs: params.skipDemucs,
-          prebuiltVocalsMono: params.prebuiltVocalsMono,
         },
-        transfer,
+        [params.left.buffer, params.right.buffer],
       );
     });
 
-    // Bước 4: Đánh lại guitar 6 dây thật bằng Web Audio API
     progressFill.style.width = "93%";
     progressText.textContent = "Đang đánh lại đệm Guitar Ballad 4/4 (Web Audio 6 dây thật)...";
 
     const nextState: ActiveSessionState = {
       projectId: `proj_${Date.now()}`,
       title: params.title,
+      author: "",
+      sourceMode: "file",
       analysis: workerResult.analysis,
       vocalsMono: workerResult.vocalsMono,
       sampleRate: workerResult.sampleRate,
@@ -497,14 +596,15 @@ async function runPipeline(params: {
 
 async function loadSavedProjectIntoView(proj: SavedSongProject): Promise<void> {
   showBanner(errorBanner, null);
-  const sampleRate = 44100;
-  const emptyVocals = new Float32Array(Math.ceil(proj.analysis.durationSec * sampleRate));
   const state: ActiveSessionState = {
     projectId: proj.id,
     title: proj.title,
+    author: proj.author || "",
+    sourceMode: proj.sourceMode || "file",
     analysis: proj.analysis,
-    vocalsMono: emptyVocals,
-    sampleRate,
+    timedLines: proj.timedLines,
+    vocalsMono: null,
+    sampleRate: 44100,
     transposeSemitones: proj.transposeSemitones,
     metrics: {
       backendLabel: "Mở từ dự án đã lưu",
@@ -536,14 +636,475 @@ async function loadSavedProjectIntoView(proj: SavedSongProject): Promise<void> {
   renderChordsTable(state.analysis.measures, state.transposeSemitones);
   renderMetricsPanel(state);
   resultCard.classList.remove("hidden");
-  showBanner(
-    infoBanner,
-    `Đã mở lại dự án "${proj.title}". Lưu ý: tệp đối chiếu giọng gốc không được lưu trong trình duyệt để tiết kiệm bộ nhớ.`,
-  );
+  showBanner(infoBanner, `Đã mở lại dự án "${proj.title}".`);
 }
 
-// --- Gắn sự kiện tương tác ---
+// ================= LOGIC CHẾ ĐỘ 2: LÀM TỪ LINK =================
 
+function getActivePlaybackTimeSec(): number {
+  if (ytController && ytController.isReady()) {
+    return ytController.getCurrentTime();
+  }
+  if (localClockRunning) {
+    return localClockAccumSec + (performance.now() - localClockLastPerf) / 1000;
+  }
+  return localClockAccumSec;
+}
+
+function setLocalClock(seconds: number): void {
+  localClockAccumSec = Math.max(0, seconds);
+  localClockLastPerf = performance.now();
+}
+
+function toggleLocalClock(forceRun?: boolean): void {
+  const shouldRun = forceRun !== undefined ? forceRun : !localClockRunning;
+  if (shouldRun && !localClockRunning) {
+    localClockLastPerf = performance.now();
+    localClockRunning = true;
+    btnLocalClockToggle.textContent = "⏸ Tạm dừng đồng hồ";
+  } else if (!shouldRun && localClockRunning) {
+    localClockAccumSec += (performance.now() - localClockLastPerf) / 1000;
+    localClockRunning = false;
+    btnLocalClockToggle.textContent = "▶ Đồng hồ tự chạy";
+  }
+}
+
+function syncParsedChordProFromTextarea(): void {
+  const raw = linkChordproInput.value;
+  if (!raw.trim()) {
+    linkTimedLines = [];
+    nextLineCursor = 0;
+    linkParsedPreview.classList.add("hidden");
+    linkTimingWrap.classList.add("hidden");
+    showBanner(linkChordWarn, null);
+    renderTapCueUI();
+    updateLinkRenderButtonState();
+    return;
+  }
+
+  const parsed = parseChordProLyrics(raw);
+  if (parsed.invalidChords.length > 0) {
+    showBanner(
+      linkChordWarn,
+      `Có ký hiệu hợp âm chưa nhận diện được: ${parsed.invalidChords.join(", ")}. Hãy dùng dạng chuẩn như [C], [Am], [F#m], [G7], [C/G].`,
+    );
+  } else {
+    showBanner(linkChordWarn, null);
+  }
+
+  // Giữ lại các mốc thời gian cũ cho những dòng cùng chỉ số nếu người dùng chỉ sửa nhỏ lời
+  const oldLines = linkTimedLines;
+  const fresh = createInitialTimedLines(parsed.lines).map((ln, idx) => {
+    const prev = oldLines[idx];
+    if (prev && prev.startSec !== null) {
+      return applyLineTiming(ln, prev.startSec, prev.endSec);
+    }
+    return ln;
+  });
+
+  linkTimedLines = fresh;
+  if (nextLineCursor > linkTimedLines.length) nextLineCursor = linkTimedLines.length;
+
+  // Tự gợi ý tông nếu người dùng chưa gõ gì hoặc vừa chèn mới
+  if (parsed.suggestedKey && linkKeySelect.querySelector(`option[value="${parsed.suggestedKey}"]`)) {
+    linkKeySelect.value = parsed.suggestedKey;
+  }
+
+  // Hiển thị xem trước hợp âm + lời đã tách
+  const totalChords = parsed.lines.reduce((acc, l) => acc + l.chords.length, 0);
+  linkParsedSummary.textContent = `Đã tách ${parsed.lines.length} câu • ${totalChords} hợp âm • Tông gợi ý: ${parsed.suggestedKey}`;
+  linkParsedLines.innerHTML = "";
+  for (const ln of parsed.lines) {
+    const row = document.createElement("div");
+    row.className = "preview-line";
+    const chordBadges = ln.chords.map((c) => `<span class="chord-tag">${c.chord}</span>`).join("");
+    const textSpan = document.createElement("span");
+    textSpan.textContent = ln.plainText || "(Đoạn nhạc không lời)";
+    row.innerHTML = chordBadges;
+    row.appendChild(textSpan);
+    linkParsedLines.appendChild(row);
+  }
+  linkParsedPreview.classList.remove("hidden");
+
+  renderTapCueUI();
+  renderLinkTimingTable();
+  updateLinkRenderButtonState();
+}
+
+function renderTapCueUI(): void {
+  const total = linkTimedLines.length;
+  if (total === 0) {
+    tapCueStatus.textContent = "Hãy dán lời có hợp âm ở mục 2 rồi bấm phát video ở mục 1.";
+    tapCueCurrent.textContent = "—";
+    tapCueNext.textContent = "";
+    tapNextLabel.textContent = "Câu tiếp";
+    tapNextSub.textContent = "Bấm khi câu bắt đầu hát";
+    return;
+  }
+
+  if (nextLineCursor < total) {
+    const cur = linkTimedLines[nextLineCursor];
+    const nxt = linkTimedLines[nextLineCursor + 1];
+    tapCueStatus.textContent = `Bấm "Câu tiếp" đúng lúc bắt đầu câu ${nextLineCursor + 1}/${total}:`;
+    tapCueCurrent.textContent = cur.plainText || `[${cur.chords.map((c) => c.chord).join(" ")}]`;
+    tapCueNext.textContent = nxt ? `Tiếp theo: ${nxt.plainText}` : "Đây là câu cuối cùng.";
+    tapNextLabel.textContent = "Câu tiếp";
+    tapNextSub.textContent = `Ghi mốc câu ${nextLineCursor + 1}/${total}`;
+  } else {
+    const last = linkTimedLines[total - 1];
+    if (last.endSec === null) {
+      tapCueStatus.textContent = `Đã ghi đầu câu cuối (${total}/${total}). Bấm để chốt lúc kết thúc câu cuối:`;
+      tapCueCurrent.textContent = last.plainText;
+      tapCueNext.textContent = "Sau khi chốt xong, bấm nút Tạo đệm Guitar bên dưới.";
+      tapNextLabel.textContent = "Chốt câu cuối";
+      tapNextSub.textContent = "Ghi mốc kết thúc bài";
+    } else {
+      tapCueStatus.textContent = `Đã lấy đủ mốc cho cả ${total}/${total} câu!`;
+      tapCueCurrent.textContent = "Sẵn sàng đánh lại đệm Guitar 🎸";
+      tapCueNext.textContent = "Bạn có thể chỉnh sửa lại từng mốc giây ở bảng bên dưới nếu cần.";
+      tapNextLabel.textContent = "Đã xong hết câu";
+      tapNextSub.textContent = "Bấm Làm lại nếu cần chỉnh";
+    }
+  }
+}
+
+function renderLinkTimingTable(): void {
+  if (linkTimedLines.length === 0) {
+    linkTimingWrap.classList.add("hidden");
+    return;
+  }
+  linkTimingWrap.classList.remove("hidden");
+  linkTimingRows.innerHTML = "";
+
+  linkTimedLines.forEach((ln, idx) => {
+    const row = document.createElement("div");
+    row.className = `timing-row${idx === nextLineCursor ? " active-row" : ""}`;
+
+    const num = document.createElement("div");
+    num.className = "timing-row-num";
+    num.textContent = `#${idx + 1}`;
+
+    const startInp = document.createElement("input");
+    startInp.type = "number";
+    startInp.step = "0.1";
+    startInp.min = "0";
+    startInp.placeholder = "Bắt đầu";
+    startInp.value = ln.startSec !== null ? String(ln.startSec) : "";
+    startInp.title = "Mốc bắt đầu câu (giây)";
+    startInp.onchange = () => {
+      const s = startInp.value === "" ? null : Math.max(0, parseFloat(startInp.value));
+      linkTimedLines[idx] = applyLineTiming(linkTimedLines[idx], s, linkTimedLines[idx].endSec);
+    };
+
+    const endInp = document.createElement("input");
+    endInp.type = "number";
+    endInp.step = "0.1";
+    endInp.min = "0";
+    endInp.placeholder = "Kết thúc";
+    endInp.value = ln.endSec !== null ? String(ln.endSec) : "";
+    endInp.title = "Mốc kết thúc câu (giây)";
+    endInp.onchange = () => {
+      const e = endInp.value === "" ? null : Math.max(0, parseFloat(endInp.value));
+      linkTimedLines[idx] = applyLineTiming(linkTimedLines[idx], linkTimedLines[idx].startSec, e);
+    };
+
+    const textDiv = document.createElement("div");
+    textDiv.className = "timing-row-text";
+    const badges = ln.chords.map((c) => `<span class="chord-tag">${c.chord}</span>`).join("");
+    const span = document.createElement("span");
+    span.textContent = ln.plainText;
+    textDiv.innerHTML = badges;
+    textDiv.appendChild(span);
+
+    row.append(num, startInp, endInp, textDiv);
+    linkTimingRows.appendChild(row);
+  });
+}
+
+async function handleLoadLink(): Promise<void> {
+  showBanner(errorBanner, null);
+  showBanner(infoBanner, null);
+  const res = classifyInputLink(linkUrlInput.value);
+
+  if (res.kind === "invalid" || res.kind === "blocked_platform") {
+    showBanner(errorBanner, res.messageVi);
+    return;
+  }
+
+  if (res.kind === "youtube" && res.youtubeId) {
+    ytPlayerWrap.classList.remove("hidden");
+    showBanner(infoBanner, res.messageVi);
+
+    // Tự điền nhanh tên bài qua oEmbed chính thức của YouTube (nếu mạng cho phép)
+    void fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(res.url)}&format=json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { title?: string; author_name?: string } | null) => {
+        if (data?.title && !linkTitleInput.value.trim()) {
+          linkTitleInput.value = data.title;
+        }
+        if (data?.author_name && !linkAuthorInput.value.trim()) {
+          linkAuthorInput.value = data.author_name;
+        }
+      })
+      .catch(() => {});
+
+    if (!ytController) {
+      ytController = new YouTubeEmbedController(ytPlayerHost, {
+        onTitle: (title, author) => {
+          if (title && !linkTitleInput.value.trim()) linkTitleInput.value = title;
+          if (author && !linkAuthorInput.value.trim()) linkAuthorInput.value = author;
+        },
+        onError: (msg) => showBanner(errorBanner, msg),
+      });
+    }
+    try {
+      await ytController.loadVideo(res.youtubeId);
+    } catch (err) {
+      showBanner(
+        errorBanner,
+        `Không mở được trình phát YouTube: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return;
+  }
+
+  // Link tải file nhạc trực tiếp -> thử fetch, nếu CORS chặn thì mời tải về máy kéo vào Tab 1
+  if (res.kind === "direct_audio") {
+    btnLoadLink.disabled = true;
+    showBanner(infoBanner, res.messageVi);
+    try {
+      const resp = await fetch(res.url, { mode: "cors" });
+      if (!resp.ok) {
+        throw new Error(`Máy chủ trả về lỗi HTTP ${resp.status}`);
+      }
+      const ctype = resp.headers.get("content-type") || "";
+      if (ctype.includes("text/html")) {
+        throw new Error("Link này trỏ tới trang web chứ không phải file nhạc trực tiếp.");
+      }
+      const blob = await resp.blob();
+      const rawName = decodeURIComponent(new URL(res.url).pathname.split("/").pop() || "nhac_tu_link.mp3");
+      const file = new File([blob], rawName, { type: blob.type || "audio/mpeg" });
+      switchMode("file");
+      setSelectedAudioFile(file);
+      showBanner(
+        infoBanner,
+        `Đã tải trực tiếp "${file.name}" (${(file.size / (1024 * 1024)).toFixed(2)} MB). Hãy tích xác nhận bản quyền rồi bấm Bắt đầu.`,
+      );
+    } catch (err) {
+      showBanner(
+        errorBanner,
+        `Trình duyệt không thể tải trực tiếp link này (thường do trang nguồn chặn CORS hoặc không phải link file nhạc). Nhờ bạn tải file nhạc đó về máy rồi kéo thả vào tab "Đưa file nhạc". (${err instanceof Error ? err.message : ""})`,
+      );
+    } finally {
+      btnLoadLink.disabled = false;
+    }
+  }
+}
+
+function handleTapTempo(): void {
+  const nowSec = performance.now() / 1000;
+  if (tapTimestampsSec.length > 0 && nowSec - tapTimestampsSec[tapTimestampsSec.length - 1] > 2.4) {
+    tapTimestampsSec = [];
+  }
+  tapTimestampsSec.push(nowSec);
+  if (tapTimestampsSec.length > 12) tapTimestampsSec.shift();
+
+  const bpm = computeTapTempoBpm(tapTimestampsSec);
+  if (bpm !== null) {
+    linkBpmInput.value = String(bpm);
+    tapTempoSub.textContent = `Đã đo: ${bpm} BPM (${tapTimestampsSec.length} nhịp)`;
+  } else {
+    tapTempoSub.textContent = "Bấm thêm vài nhịp đều tay...";
+  }
+}
+
+function handleTapNextLine(): void {
+  if (linkTimedLines.length === 0) {
+    showBanner(errorBanner, "Hãy dán lời có hợp âm ở mục 2 trước khi bấm Câu tiếp.");
+    return;
+  }
+  // Nếu không có video YouTube đang chạy, tự bật đồng hồ nội bộ khi bấm lần đầu
+  if ((!ytController || !ytController.isReady()) && !localClockRunning) {
+    toggleLocalClock(true);
+  }
+  const tNow = Math.round(getActivePlaybackTimeSec() * 100) / 100;
+
+  if (nextLineCursor < linkTimedLines.length) {
+    // Khép câu trước đó bằng mốc đầu câu này (nếu chưa có mốc kết thúc)
+    if (nextLineCursor > 0) {
+      const prev = linkTimedLines[nextLineCursor - 1];
+      if (prev.startSec !== null && (prev.endSec === null || prev.endSec <= prev.startSec)) {
+        const prevEnd = Math.max(prev.startSec + 0.3, tNow - 0.05);
+        linkTimedLines[nextLineCursor - 1] = applyLineTiming(prev, prev.startSec, prevEnd);
+      }
+    }
+    const cur = linkTimedLines[nextLineCursor];
+    linkTimedLines[nextLineCursor] = applyLineTiming(cur, tNow, null);
+    nextLineCursor++;
+  } else {
+    // Đang ở sau câu cuối -> chốt mốc kết thúc câu cuối
+    const lastIdx = linkTimedLines.length - 1;
+    const last = linkTimedLines[lastIdx];
+    if (last.startSec !== null && last.endSec === null) {
+      const endSec = Math.max(last.startSec + 0.4, tNow);
+      linkTimedLines[lastIdx] = applyLineTiming(last, last.startSec, endSec);
+    }
+  }
+
+  renderTapCueUI();
+  renderLinkTimingTable();
+}
+
+function handleSeekBack5(): void {
+  if (ytController && ytController.isReady()) {
+    ytController.seekRelative(-5);
+  } else {
+    setLocalClock(getActivePlaybackTimeSec() - 5);
+  }
+}
+
+function handleUndoLastLine(): void {
+  if (linkTimedLines.length === 0) return;
+
+  // Nếu vừa chốt endSec câu cuối -> mở lại endSec trước
+  const lastIdx = linkTimedLines.length - 1;
+  if (nextLineCursor === linkTimedLines.length && linkTimedLines[lastIdx].endSec !== null) {
+    linkTimedLines[lastIdx] = applyLineTiming(
+      linkTimedLines[lastIdx],
+      linkTimedLines[lastIdx].startSec,
+      null,
+    );
+    const rewindTarget = Math.max(0, (linkTimedLines[lastIdx].startSec ?? 0) - 2.0);
+    if (ytController && ytController.isReady()) ytController.seekTo(rewindTarget);
+    else setLocalClock(rewindTarget);
+    renderTapCueUI();
+    renderLinkTimingTable();
+    return;
+  }
+
+  if (nextLineCursor <= 0) return;
+  nextLineCursor--;
+  const clearedStart = linkTimedLines[nextLineCursor].startSec;
+  linkTimedLines[nextLineCursor] = applyLineTiming(linkTimedLines[nextLineCursor], null, null);
+  if (nextLineCursor > 0) {
+    linkTimedLines[nextLineCursor - 1] = applyLineTiming(
+      linkTimedLines[nextLineCursor - 1],
+      linkTimedLines[nextLineCursor - 1].startSec,
+      null,
+    );
+  }
+  const prevRef =
+    nextLineCursor > 0
+      ? linkTimedLines[nextLineCursor - 1].startSec ?? clearedStart ?? 0
+      : Math.max(0, (clearedStart ?? 3) - 3);
+  const rewindTo = Math.max(0, prevRef - 2.5);
+  if (ytController && ytController.isReady()) ytController.seekTo(rewindTo);
+  else setLocalClock(rewindTo);
+
+  renderTapCueUI();
+  renderLinkTimingTable();
+}
+
+function handleResetTimings(): void {
+  linkTimedLines = linkTimedLines.map((ln) => applyLineTiming(ln, null, null));
+  nextLineCursor = 0;
+  toggleLocalClock(false);
+  setLocalClock(0);
+  renderTapCueUI();
+  renderLinkTimingTable();
+}
+
+async function handleLinkRenderGuitar(): Promise<void> {
+  if (isRunning) return;
+  if (!linkRightsCheckbox.checked) {
+    showBanner(errorBanner, 'Bạn cần tích xác nhận "Tôi có quyền sử dụng bài hát này" trước khi tạo đệm guitar.');
+    return;
+  }
+  showBanner(errorBanner, null);
+  showBanner(infoBanner, null);
+  isRunning = true;
+  updateLinkRenderButtonState();
+
+  const t0 = performance.now();
+  try {
+    const bpm = parseFloat(linkBpmInput.value) || 84;
+    const key = linkKeySelect.value || "C";
+    const beatsPerBar = parseInt(linkMeterSelect.value, 10) || 4;
+
+    const tAn0 = performance.now();
+    const analysis = buildSongAnalysisFromTimedLyrics({
+      timedLines: linkTimedLines,
+      bpm,
+      key,
+      beatsPerBar,
+    });
+    const analysisMs = Math.round(performance.now() - tAn0);
+
+    const title = linkTitleInput.value.trim() || "Bài hát từ link";
+    const author = linkAuthorInput.value.trim();
+
+    const nextState: ActiveSessionState = {
+      projectId: `proj_link_${Date.now()}`,
+      title,
+      author,
+      sourceMode: "link",
+      analysis,
+      timedLines: linkTimedLines.map((l) => ({ ...l })),
+      vocalsMono: null, // Chế độ link: KHÔNG trích âm thanh YouTube, chỉ phát tiếng guitar do app tạo
+      sampleRate: 44100,
+      transposeSemitones: 0,
+      metrics: {
+        backendLabel: "Làm từ link + Hợp âm (100% Web Audio)",
+        modelLabel: "Không dùng model tách nhạc",
+        modelSizeMb: 0,
+        modelFromCache: true,
+        modelLoadMs: 0,
+        separationMs: 0,
+        analysisMs,
+        decodeMs: 0,
+        guitarRenderMs: 0,
+        totalMs: 0,
+        workerPeakHeapMb: null,
+        mainPeakHeapMb: readMainHeapMb(),
+        crossOriginIsolated: window.crossOriginIsolated,
+        wasmThreads: 1,
+        audioDurationSec: analysis.durationSec,
+        segmentsProcessed: 0,
+        deviceMemoryGb: readDeviceMemoryGb(),
+      },
+      guitarBlobUrl: null,
+      compareBlobUrl: null,
+    };
+
+    const guitarMs = await renderGuitarAndBindPlayers(nextState);
+    nextState.metrics.guitarRenderMs = guitarMs;
+    nextState.metrics.totalMs = Math.round(performance.now() - t0);
+    nextState.metrics.mainPeakHeapMb = readMainHeapMb();
+
+    activeState = nextState;
+    transposeSelect.value = "0";
+    renderChordsTable(nextState.analysis.measures, 0);
+    renderMetricsPanel(nextState);
+    resultCard.classList.remove("hidden");
+    resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    showBanner(
+      infoBanner,
+      `Đã tạo xong đệm Guitar 6 dây thật (${analysis.measures.length} ô nhịp 4/4, ${analysis.tempoBpm} BPM) trong ${nextState.metrics.totalMs} ms!`,
+    );
+  } catch (err) {
+    showBanner(errorBanner, err instanceof Error ? err.message : String(err));
+  } finally {
+    isRunning = false;
+    updateLinkRenderButtonState();
+  }
+}
+
+// ================= GẮN SỰ KIỆN =================
+
+tabFile.addEventListener("click", () => switchMode("file"));
+tabLink.addEventListener("click", () => switchMode("link"));
+
+// Chế độ 1 (File)
 dropzone.addEventListener("click", () => fileInput.click());
 dropzone.addEventListener("dragover", (e) => {
   e.preventDefault();
@@ -560,10 +1121,14 @@ dropzone.addEventListener("drop", (e) => {
   }
   const text = e.dataTransfer?.getData("text") || "";
   if (BLOCKED_STREAM_HOSTS.test(text)) {
-    showBanner(
-      errorBanner,
-      "Ứng dụng không tải nhạc từ YouTube, Zing MP3, Spotify hay NhacCuaTui. Hãy kéo thả file nhạc bạn có quyền sử dụng vào đây.",
-    );
+    const cls = classifyInputLink(text);
+    if (cls.kind === "youtube") {
+      switchMode("link");
+      linkUrlInput.value = text.trim();
+      void handleLoadLink();
+    } else {
+      showBanner(errorBanner, cls.messageVi);
+    }
   }
 });
 
@@ -572,25 +1137,34 @@ fileInput.addEventListener("change", () => {
   if (file) setSelectedAudioFile(file);
 });
 
-// Hỗ trợ Ctrl+V dán file nhạc hoặc báo nhắc nếu dán link trang nghe nhạc
 window.addEventListener("paste", (e: ClipboardEvent) => {
+  // Bỏ qua nếu đang dán chữ vào ô nhập liệu (ô link, ô lời, ô tên bài...)
+  const tag = (document.activeElement?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA") return;
+
   const items = e.clipboardData?.items;
-  if (!items) return;
-  for (const item of Array.from(items)) {
-    if (item.kind === "file") {
-      const f = item.getAsFile();
-      if (f && (f.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac)$/i.test(f.name))) {
-        setSelectedAudioFile(f);
-        return;
+  if (items) {
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f && (f.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac)$/i.test(f.name))) {
+          switchMode("file");
+          setSelectedAudioFile(f);
+          return;
+        }
       }
     }
   }
-  const pastedText = e.clipboardData?.getData("text") || "";
+  const pastedText = (e.clipboardData?.getData("text") || "").trim();
   if (BLOCKED_STREAM_HOSTS.test(pastedText)) {
-    showBanner(
-      errorBanner,
-      "Ứng dụng không tải nhạc từ YouTube, Zing MP3, Spotify hay NhacCuaTui. Hãy kéo thả hoặc Ctrl+V file nhạc bạn có quyền sử dụng.",
-    );
+    const cls = classifyInputLink(pastedText);
+    if (cls.kind === "youtube") {
+      switchMode("link");
+      linkUrlInput.value = pastedText;
+      void handleLoadLink();
+    } else {
+      showBanner(errorBanner, cls.messageVi);
+    }
   }
 });
 
@@ -605,7 +1179,7 @@ btnStart.addEventListener("click", async () => {
     const t0 = performance.now();
     const decoded = await decodeAudioFileTo44kStereo(selectedFile);
     const decodeMs = Math.round(performance.now() - t0);
-    await runPipeline({
+    await runFilePipeline({
       title: selectedFile.name.replace(/\.[^.]+$/, ""),
       left: decoded.left,
       right: decoded.right,
@@ -613,7 +1187,10 @@ btnStart.addEventListener("click", async () => {
       decodeMs,
     });
   } catch (err) {
-    showBanner(errorBanner, `Không đọc được file nhạc: ${err instanceof Error ? err.message : String(err)}`);
+    showBanner(
+      errorBanner,
+      `Không đọc được file nhạc: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 });
 
@@ -624,7 +1201,7 @@ btnSynthetic.addEventListener("click", async () => {
   const decodeMs = Math.round(performance.now() - t0);
   const left = new Float32Array(synth.mix);
   const right = new Float32Array(synth.mix);
-  await runPipeline({
+  await runFilePipeline({
     title: "Nhạc thử tự tạo (84 BPM • C-G-Am-Em-F-C-Dm-G)",
     left,
     right,
@@ -640,6 +1217,62 @@ btnSynthetic.addEventListener("click", async () => {
   }
 });
 
+// Chế độ 2 (Link)
+btnLoadLink.addEventListener("click", () => void handleLoadLink());
+linkUrlInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    void handleLoadLink();
+  }
+});
+btnFillSampleLyrics.addEventListener("click", () => {
+  linkChordproInput.value = SAMPLE_CHORDPRO;
+  if (!linkTitleInput.value.trim()) linkTitleInput.value = "Chiều Mưa Phố Vắng (Mẫu thử)";
+  syncParsedChordProFromTextarea();
+});
+linkChordproInput.addEventListener("input", syncParsedChordProFromTextarea);
+linkRightsCheckbox.addEventListener("change", updateLinkRenderButtonState);
+
+// Dùng pointerdown cho 2 nút gõ nhịp & câu tiếp để không bị trễ cảm ứng trên điện thoại
+btnTapTempo.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  handleTapTempo();
+});
+btnTapNextLine.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  handleTapNextLine();
+});
+btnSeekBack5.addEventListener("click", handleSeekBack5);
+btnUndoLine.addEventListener("click", handleUndoLastLine);
+btnResetTimings.addEventListener("click", handleResetTimings);
+btnLocalClockToggle.addEventListener("click", () => toggleLocalClock());
+btnLinkRenderGuitar.addEventListener("click", () => void handleLinkRenderGuitar());
+
+// Phím tắt máy tính khi đang ở tab Làm từ link (không gõ trong ô nhập)
+window.addEventListener("keydown", (e) => {
+  if (currentMode !== "link") return;
+  const tag = (document.activeElement?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (e.code === "KeyT") {
+    e.preventDefault();
+    handleTapTempo();
+  } else if (e.code === "Space") {
+    e.preventDefault();
+    handleTapNextLine();
+  } else if (e.code === "ArrowLeft") {
+    e.preventDefault();
+    handleSeekBack5();
+  }
+});
+
+// Cập nhật đồng hồ video / đồng hồ nội bộ mỗi 100ms
+window.setInterval(() => {
+  if (currentMode === "link") {
+    tapClockPill.textContent = `⏱ ${formatClock(getActivePlaybackTimeSec())}`;
+  }
+}, 100);
+
+// Kết quả chung
 transposeSelect.addEventListener("change", async () => {
   if (!activeState) return;
   activeState.transposeSemitones = parseInt(transposeSelect.value, 10) || 0;
@@ -647,7 +1280,10 @@ transposeSelect.addEventListener("change", async () => {
   activeState.metrics.guitarRenderMs = ms;
   renderChordsTable(activeState.analysis.measures, activeState.transposeSemitones);
   renderMetricsPanel(activeState);
-  showBanner(infoBanner, `Đã đổi tông (${activeState.transposeSemitones >= 0 ? "+" : ""}${activeState.transposeSemitones}) và đánh lại guitar trong ${ms} ms (không tách nhạc lại).`);
+  showBanner(
+    infoBanner,
+    `Đã đổi tông (${activeState.transposeSemitones >= 0 ? "+" : ""}${activeState.transposeSemitones}) và đánh lại guitar trong ${ms} ms.`,
+  );
 });
 
 btnRerenderChords.addEventListener("click", async () => {
@@ -662,7 +1298,6 @@ btnRerenderChords.addEventListener("click", async () => {
         .map((s) => s.trim())
         .filter(Boolean);
       if (parts.length === 0) return;
-      // Kiểm tra hợp lệ và quy ngược về tông gốc để lưu nhất quán
       parseChordSymbol(parts[0]);
       activeState!.analysis.measures[idx].chord = transposeChord(parts[0], -semi);
       if (parts[1]) {
@@ -678,7 +1313,10 @@ btnRerenderChords.addEventListener("click", async () => {
     showBanner(errorBanner, null);
     showBanner(infoBanner, `Đã áp dụng bảng hợp âm mới và đánh lại guitar trong ${ms} ms!`);
   } catch (err) {
-    showBanner(errorBanner, `Hợp âm nhập chưa đúng định dạng: ${err instanceof Error ? err.message : String(err)}`);
+    showBanner(
+      errorBanner,
+      `Hợp âm nhập chưa đúng định dạng: ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
 });
 
@@ -687,11 +1325,13 @@ btnSaveBrowser.addEventListener("click", async () => {
   const payload: SavedSongProject = {
     id: activeState.projectId,
     title: activeState.title,
-    author: "",
+    author: activeState.author,
     updatedAt: new Date().toISOString(),
     rightsConfirmed: true,
     transposeSemitones: activeState.transposeSemitones,
+    sourceMode: activeState.sourceMode,
     analysis: activeState.analysis,
+    timedLines: activeState.timedLines,
   };
   await saveProjectToBrowser(payload);
   await refreshSavedProjects();
@@ -703,11 +1343,13 @@ btnExportJson.addEventListener("click", () => {
   const payload: SavedSongProject = {
     id: activeState.projectId,
     title: activeState.title,
-    author: "",
+    author: activeState.author,
     updatedAt: new Date().toISOString(),
     rightsConfirmed: true,
     transposeSemitones: activeState.transposeSemitones,
+    sourceMode: activeState.sourceMode,
     analysis: activeState.analysis,
+    timedLines: activeState.timedLines,
   };
   const blob = exportProjectJsonBlob(payload);
   const url = URL.createObjectURL(blob);
@@ -737,13 +1379,12 @@ btnCopyMetrics.addEventListener("click", async () => {
   const summary = [
     `[Karaoke Guitar — Báo cáo đo Bước 1]`,
     `- Trình duyệt: ${navigator.userAgent}`,
-    `- Chế độ AI: ${m.backendLabel}`,
-    `- Model: ${m.modelLabel} (${m.modelFromCache ? "từ cache" : `tải ${m.modelSizeMb} MB`})`,
+    `- Chế độ: ${activeState.sourceMode === "link" ? "Làm từ link" : m.backendLabel}`,
+    `- Model: ${m.modelLabel}`,
     `- COOP/COEP: ${m.crossOriginIsolated ? `Bật (${m.wasmThreads} luồng)` : "Tắt (1 luồng)"}`,
     `- Bài hát: ${activeState.title} (${m.audioDurationSec}s, ${activeState.analysis.tempoBpm} BPM, tông ${activeState.analysis.key})`,
-    `- Nạp/tải model: ${(m.modelLoadMs / 1000).toFixed(2)}s`,
-    `- Tách giọng Demucs: ${(m.separationMs / 1000).toFixed(2)}s (${m.segmentsProcessed} đoạn)`,
-    `- Dò nhịp & hợp âm: ${m.analysisMs} ms`,
+    `- Tách giọng Demucs: ${(m.separationMs / 1000).toFixed(2)}s`,
+    `- Dò/dựng hợp âm: ${m.analysisMs} ms`,
     `- Đánh lại guitar: ${m.guitarRenderMs} ms`,
     `- Tổng thời gian: ${(m.totalMs / 1000).toFixed(2)}s`,
     `- RAM JS đỉnh (Worker / Trang): ${m.workerPeakHeapMb ?? "N/A"} MB / ${m.mainPeakHeapMb ?? "N/A"} MB`,
@@ -759,7 +1400,9 @@ btnClearCache.addEventListener("click", async () => {
 });
 
 // Khởi chạy ban đầu
-populateTransposeOptions();
+populateSelects();
 updateStartButtonState();
+updateLinkRenderButtonState();
+renderTapCueUI();
 void refreshEnvironmentStatus();
 void refreshSavedProjects();

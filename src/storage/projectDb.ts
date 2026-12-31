@@ -3,6 +3,7 @@
  */
 
 import { SongAnalysis } from "../audio/analyzer";
+import { TimedLyricLine } from "../audio/chordProParser";
 
 export interface SavedSongProject {
   id: string;
@@ -11,7 +12,9 @@ export interface SavedSongProject {
   updatedAt: string;
   rightsConfirmed: boolean;
   transposeSemitones: number;
+  sourceMode?: "file" | "link";
   analysis: SongAnalysis;
+  timedLines?: TimedLyricLine[];
 }
 
 const DB_NAME = "karaoke-guitar-projects-db";
@@ -82,6 +85,8 @@ export async function parseImportedProjectJson(file: File): Promise<SavedSongPro
     updatedAt: new Date().toISOString(),
     rightsConfirmed: Boolean(parsed.rightsConfirmed),
     transposeSemitones: typeof parsed.transposeSemitones === "number" ? parsed.transposeSemitones : 0,
+    sourceMode: parsed.sourceMode || "file",
     analysis: parsed.analysis,
+    timedLines: Array.isArray(parsed.timedLines) ? parsed.timedLines : undefined,
   };
 }
