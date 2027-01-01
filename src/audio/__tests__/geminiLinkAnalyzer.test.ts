@@ -69,4 +69,29 @@ describe("Phân tích bài hát từ link YouTube bằng Gemini Neon", () => {
       ),
     ).toThrow(UnsupportedTimeSignatureError);
   });
+
+  it("hỗ trợ định dạng JSON gọn (barChords + lines dạng mảng 3 phần tử) để tăng tốc phản hồi", () => {
+    const result = buildSongFromGeminiPayload(
+      {
+        title: "Bài Thử Gọn",
+        key: "Am",
+        bpm: 75,
+        beatsPerMeasure: 4,
+        durationSec: 16,
+        firstBarSec: 0.5,
+        barChords: ["Am", "Dm", "G", "C"],
+        lines: [
+          [0.6, 6.5, "Đêm nay trăng sáng bên hiên nhà"],
+          [7.0, 13.0, "Tiếng đàn vang nhẹ giữa màn đêm"],
+        ],
+      },
+      { modelUsed: "gemini-helium", elapsedMs: 800 },
+    );
+
+    expect(result.analysis.key).toBe("Am");
+    expect(result.analysis.downbeatOffset).toBe(0.5);
+    expect(result.analysis.measures.slice(0, 4).map((m) => m.chord)).toEqual(["Am", "Dm", "G", "C"]);
+    expect(result.timedLines).toHaveLength(2);
+    expect(generateBallad44Notes(result.analysis.measures, 0).length).toBeGreaterThan(20);
+  });
 });

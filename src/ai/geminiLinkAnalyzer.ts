@@ -14,7 +14,11 @@ import { applyLineTiming, normalizeNfc, TimedLyricLine } from "../audio/chordPro
 import { NOTE_NAMES_SHARP, parseChordSymbol } from "../audio/voicings";
 import { attachDetectedChords } from "../asr/autoLyrics";
 
-export type GeminiModelId = "gemini-helium" | "gemini-3.8-flash" | "gemini-4-neon";
+export type GeminiModelId =
+  | "gemini-helium"
+  | "gemini-3.8-flash"
+  | "gemini-3.5-flash-lite"
+  | "gemini-4-neon";
 
 export const GEMINI_MODELS: Record<
   GeminiModelId,
@@ -22,13 +26,18 @@ export const GEMINI_MODELS: Record<
 > = {
   "gemini-helium": {
     id: "gemini-helium",
-    label: "Gemini Helium — Miễn phí, nhanh (khuyên dùng)",
+    label: "Gemini Helium — Miễn phí, cân bằng tốc độ & độ chuẩn",
     note: "Dùng được ngay với API key miễn phí (tối đa 8 giờ video YouTube/ngày).",
+  },
+  "gemini-3.5-flash-lite": {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite — Siêu nhanh, Miễn phí",
+    note: "Phản hồi nhanh nhất trên gói miễn phí (chỉ khoảng 8–20 giây).",
   },
   "gemini-3.8-flash": {
     id: "gemini-3.8-flash",
     label: "Gemini 3.8 Flash — Miễn phí (dự phòng)",
-    note: "Hỗ trợ gói miễn phí khi Helium tạm quá tải.",
+    note: "Hỗ trợ gói miễn phí khi Helium tạm bận.",
   },
   "gemini-4-neon": {
     id: "gemini-4-neon",
@@ -56,8 +65,10 @@ export interface GeminiRawSongPayload {
   bpm?: number;
   beatsPerMeasure?: number;
   durationSec?: number;
+  firstBarSec?: number;
+  barChords?: string[];
   measures?: GeminiRawMeasure[];
-  lines?: GeminiRawLine[];
+  lines?: Array<GeminiRawLine | [number, number, string]>;
 }
 
 export interface GeminiAnalyzedSong {
@@ -74,31 +85,16 @@ const GEMINI_ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta/m
 
 export function buildGeminiMusicAnalysisPrompt(): string {
   return [
-    "Bạn là nhạc sĩ hòa âm guitar chuyên nghiệp. Hãy nghe thật kỹ âm thanh của bài hát trong video YouTube này từ đầu đến cuối và trả về ĐÚNG 1 đối tượng JSON hợp lệ (không thêm chữ giải thích bên ngoài).",
-    "",
-    "Nhiệm vụ:",
-    "1. Xác định chính xác tên bài hát (title), tác giả nếu biết (author, không rõ để chuỗi rỗng).",
-    "2. Đo tốc độ thực tế của bài (bpm, số thực từ 45 đến 180) và số phách mỗi ô nhịp (beatsPerMeasure: 4 cho nhịp 4/4, 3 cho nhịp 3/4, 6 cho nhịp 6/8).",
-    "3. Xác định tông chính của bài (key, ví dụ: 'C', 'Am', 'G', 'Em', 'D', 'F', 'Bb', 'F#m').",
-    "4. Ghi dãy hợp âm theo từng ô nhịp (measures) từ đầu bài (kể cả đoạn nhạc dạo đầu/giang tấu/kết) tới hết bài: mỗi phần tử có startSec (giây bắt đầu ô nhịp) và chord (ký hiệu chuẩn như C, Am, F, G, G7, Dm, Em, E7, Bb, F#m, C/G). Độ dài mỗi ô nhịp phải nhất quán với bpm và beatsPerMeasure.",
-    "5. Ghi toàn bộ lời bài hát (lines) chuẩn tiếng Việt có dấu, chia từng câu rõ ràng, mỗi câu có startSec và endSec (tính bằng giây, chính xác theo thời điểm ca sĩ hát trong video).",
-    "",
-    "Định dạng JSON bắt buộc:",
-    "{",
-    '  "title": "Tên bài hát",',
-    '  "author": "Tên nhạc sĩ hoặc rỗng",',
-    '  "key": "Am",',
-    '  "bpm": 76,',
-    '  "beatsPerMeasure": 4,',
-    '  "durationSec": 210,',
-    '  "measures": [',
-    '    { "startSec": 0.0, "chord": "Am" },',
-    '    { "startSec": 3.16, "chord": "Dm" }',
-    "  ],",
-    '  "lines": [',
-    '    { "startSec": 12.6, "endSec": 16.4, "text": "Câu hát thứ nhất đúng dấu tiếng Việt" }',
-    "  ]",
-    "}",
+    "Nghe âm thanh bài hát trong video YouTube này và trả về DUY NHẤT 1 JSON gọn (không giải thích thêm).",
+    "Yêu cầu:",
+    "- title: tên bài hát; author: tác giả (hoặc rỗng).",
+    "- key: tông chính (C, Am, G, Em, D, F, Bb, F#m...).",
+    "- bpm: tốc độ thực tế (45..180); beatsPerMeasure: 4 (nhịp 4/4), 3 (3/4) hoặc 6 (6/8).",
+    "- durationSec: tổng thời lượng bài (giây); firstBarSec: giây bắt đầu ô nhịp đầu tiên.",
+    '- barChords: mảng hợp âm từng ô nhịp từ đầu đến hết bài (kể cả intro/giang tấu/outro), mỗi phần tử là 1 chuỗi chuẩn như "Am", "F", "C", "G", "G7", "Dm".',
+    '- lines: mảng lời tiếng Việt có dấu chuẩn, mỗi câu là mảng 3 phần tử [startSec, endSec, "câu hát"].',
+    "Mẫu JSON:",
+    '{"title":"Tên bài","author":"","key":"Am","bpm":76,"beatsPerMeasure":4,"durationSec":210,"firstBarSec":0.4,"barChords":["Am","Dm","G","C"],"lines":[[12.5,16.2,"Câu hát thứ nhất"]]}',
   ].join("\n");
 }
 
@@ -181,8 +177,34 @@ export function buildSongFromGeminiPayload(
   const beatSec = 60 / bpm;
   const barSec = beatSec * 4;
 
-  const rawMeasures = Array.isArray(payload.measures) ? payload.measures : [];
-  const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
+  const firstBarSec =
+    Number.isFinite(Number(payload.firstBarSec)) && Number(payload.firstBarSec) >= 0
+      ? Number(payload.firstBarSec)
+      : 0;
+
+  const rawMeasures: GeminiRawMeasure[] =
+    Array.isArray(payload.measures) && payload.measures.length > 0
+      ? payload.measures
+      : Array.isArray(payload.barChords)
+        ? payload.barChords.map((chord, idx) => ({
+            index: idx,
+            startSec: Math.round((firstBarSec + idx * barSec) * 1000) / 1000,
+            chord: typeof chord === "string" ? chord : "",
+          }))
+        : [];
+
+  const rawLines: GeminiRawLine[] = Array.isArray(payload.lines)
+    ? payload.lines.map((item) => {
+        if (Array.isArray(item)) {
+          return {
+            startSec: Number(item[0]),
+            endSec: Number(item[1]),
+            text: typeof item[2] === "string" ? item[2] : "",
+          };
+        }
+        return item || {};
+      })
+    : [];
 
   const firstGoodChord = normalizeValidChord(
     rawMeasures.find((m) => m.chord && tryParseChord(m.chord.trim()))?.chord,
@@ -218,19 +240,19 @@ export function buildSongFromGeminiPayload(
       startSec:
         Number.isFinite(Number(m.startSec)) && Number(m.startSec) >= 0
           ? Number(m.startSec)
-          : idx * barSec,
+          : firstBarSec + idx * barSec,
       chord: normalizeValidChord(m.chord, firstGoodChord),
     }))
     .sort((a, b) => a.startSec - b.startSec);
 
-  const totalBars = Math.max(4, Math.ceil(durationSec / barSec));
+  const totalBars = Math.max(4, Math.ceil(Math.max(0, durationSec - firstBarSec) / barSec));
   const beatTimes: number[] = [];
   const beatChords: string[] = [];
   const measures: MeasureChord[] = [];
 
   for (let bar = 0; bar < totalBars; bar++) {
-    const startSec = Math.round(bar * barSec * 1000) / 1000;
-    const endSec = Math.round((bar + 1) * barSec * 1000) / 1000;
+    const startSec = Math.round((firstBarSec + bar * barSec) * 1000) / 1000;
+    const endSec = Math.round((firstBarSec + (bar + 1) * barSec) * 1000) / 1000;
     const midSec = (startSec + endSec) / 2;
 
     // Chọn hợp âm nửa đầu & nửa sau ô nhịp (nếu Gemini đánh dấu đổi hợp âm ở phách 3)
@@ -271,11 +293,11 @@ export function buildSongFromGeminiPayload(
   }
 
   const analysis: SongAnalysis = {
-    durationSec: Math.round(totalBars * barSec * 100) / 100,
+    durationSec: Math.round((firstBarSec + totalBars * barSec) * 1000) / 100,
     tempoBpm: bpm,
     timeSignature: "4/4",
     beatTimes,
-    downbeatOffset: 0,
+    downbeatOffset: firstBarSec,
     key,
     beatChords,
     measures,
@@ -330,73 +352,120 @@ async function requestGeminiOnce(params: {
   apiKey: string;
   model: GeminiModelId;
   signal?: AbortSignal;
-}): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
+  fastHints?: boolean;
+}): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string; timedOut?: boolean }> {
   const endpoint = `${GEMINI_ENDPOINT_BASE}/${params.model}:generateContent`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": params.apiKey,
+
+  // Timeout riêng 65s cho mỗi model để không bị treo vô hạn trên mạng di động
+  const localAbort = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => localAbort.abort();
+  params.signal?.addEventListener("abort", onParentAbort, { once: true });
+  const timeoutId = globalThis.setTimeout(() => {
+    timedOut = true;
+    localAbort.abort();
+  }, 65_000);
+
+  const filePart: Record<string, unknown> = {
+    file_data: {
+      file_uri: params.youtubeUrl,
     },
-    signal: params.signal,
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            {
-              file_data: {
-                file_uri: params.youtubeUrl,
-              },
-            },
-            {
-              text: buildGeminiMusicAnalysisPrompt(),
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const errJson = (await response.json()) as { error?: { message?: string } };
-      detail = errJson.error?.message || "";
-    } catch {
-      detail = await response.text().catch(() => "");
-    }
-    return { ok: false, status: response.status, detail };
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
-      finishReason?: string;
-    }>;
   };
-  const text = (data.candidates?.[0]?.content?.parts || [])
-    .map((p) => p.text || "")
-    .join("\n")
-    .trim();
-  if (!text) {
-    const reason = data.candidates?.[0]?.finishReason || "EMPTY";
-    return { ok: false, status: 500, detail: `EMPTY_RESPONSE (${reason})` };
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.1,
+    responseMimeType: "application/json",
+  };
+
+  if (params.fastHints) {
+    // Giảm 90% hình ảnh MV thừa (chỉ lấy 1 khung hình mỗi 10 giây), giữ nguyên 100% âm thanh bài hát!
+    filePart.video_metadata = { fps: 0.1 };
+    // Giảm mức thinking xuống LOW để trả kết quả nhanh gấp 3–5 lần (không dùng cho flash-lite nếu không hỗ trợ)
+    if (params.model !== "gemini-3.5-flash-lite") {
+      generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
+    }
   }
-  return { ok: true, text };
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": params.apiKey,
+      },
+      signal: localAbort.signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              filePart,
+              {
+                text: buildGeminiMusicAnalysisPrompt(),
+              },
+            ],
+          },
+        ],
+        generationConfig,
+      }),
+    });
+
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const errJson = (await response.json()) as { error?: { message?: string } };
+        detail = errJson.error?.message || "";
+      } catch {
+        detail = await response.text().catch(() => "");
+      }
+      // Nếu model không nhận video_metadata hoặc thinkingConfig (HTTP 400 không phải lỗi API key) -> tự thử lại bản tiêu chuẩn ngay
+      const lower = detail.toLowerCase();
+      if (
+        params.fastHints &&
+        response.status === 400 &&
+        !lower.includes("api key") &&
+        !lower.includes("api_key") &&
+        (lower.includes("thinking") || lower.includes("video_metadata") || lower.includes("fps") || lower.includes("unknown name"))
+      ) {
+        globalThis.clearTimeout(timeoutId);
+        params.signal?.removeEventListener("abort", onParentAbort);
+        return requestGeminiOnce({ ...params, fastHints: false });
+      }
+      return { ok: false, status: response.status, detail };
+    }
+
+    const data = (await response.json()) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+        finishReason?: string;
+      }>;
+    };
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || "")
+      .join("\n")
+      .trim();
+    if (!text) {
+      const reason = data.candidates?.[0]?.finishReason || "EMPTY";
+      return { ok: false, status: 500, detail: `EMPTY_RESPONSE (${reason})` };
+    }
+    return { ok: true, text };
+  } catch (err) {
+    if (timedOut) {
+      return { ok: false, status: 408, detail: "TIMEOUT_65S", timedOut: true };
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    params.signal?.removeEventListener("abort", onParentAbort);
+  }
 }
 
-/** Gọi trực tiếp Google Gemini API để phân tích video YouTube công khai (tự đổi sang model miễn phí nếu key ở Free Tier). */
+/** Gọi trực tiếp Google Gemini API để phân tích video YouTube công khai (tự đổi sang model miễn phí/nhanh hơn nếu bị giới hạn hoặc chậm). */
 export async function analyzeYoutubeWithGemini(params: {
   youtubeVideoId: string;
   apiKey: string;
   model: GeminiModelId;
   fallbackTitle?: string;
   signal?: AbortSignal;
-  onFallback?: (from: GeminiModelId, to: GeminiModelId) => void;
+  onFallback?: (from: GeminiModelId, to: GeminiModelId, reason: "free_tier" | "slow") => void;
 }): Promise<GeminiAnalyzedSong> {
   const apiKey = params.apiKey.trim();
   if (!apiKey) {
@@ -406,28 +475,27 @@ export async function analyzeYoutubeWithGemini(params: {
   const youtubeUrl = `https://www.youtube.com/watch?v=${params.youtubeVideoId}`;
   const t0 = performance.now();
 
-  // Chuỗi dự phòng tự động: nếu chọn Neon nhưng key ở gói Miễn phí (limit: 0) -> tự sang Helium -> 3.8 Flash
   const chain: GeminiModelId[] =
     params.model === "gemini-4-neon"
-      ? ["gemini-4-neon", "gemini-helium", "gemini-3.8-flash"]
+      ? ["gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
       : params.model === "gemini-helium"
-        ? ["gemini-helium", "gemini-3.8-flash"]
-        : ["gemini-3.8-flash", "gemini-helium"];
+        ? ["gemini-helium", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        : params.model === "gemini-3.5-flash-lite"
+          ? ["gemini-3.5-flash-lite", "gemini-helium", "gemini-3.8-flash"]
+          : ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-helium"];
 
   let lastStatus = 0;
   let lastDetail = "";
 
   for (let i = 0; i < chain.length; i++) {
     const currentModel = chain[i];
-    if (i > 0) {
-      params.onFallback?.(chain[i - 1], currentModel);
-    }
 
     const res = await requestGeminiOnce({
       youtubeUrl,
       apiKey,
       model: currentModel,
       signal: params.signal,
+      fastHints: true,
     });
 
     if (res.ok) {
@@ -447,15 +515,15 @@ export async function analyzeYoutubeWithGemini(params: {
     lastDetail = res.detail;
     const lower = lastDetail.toLowerCase();
 
-    // Key sai thì dừng ngay, không cần thử model khác
     if (lastStatus === 400 && (lower.includes("api key") || lower.includes("api_key"))) {
       throw new Error("Gemini API Key không hợp lệ. Hãy kiểm tra lại key lấy từ Google AI Studio.");
     }
 
-    // Hết hạn mức / chưa hỗ trợ trên Free Tier / quá tải -> tự động thử model tiếp theo trong chuỗi
     const canFallback =
       i + 1 < chain.length &&
-      (lastStatus === 429 ||
+      (res.timedOut ||
+        lastStatus === 408 ||
+        lastStatus === 429 ||
         lastStatus === 403 ||
         lastStatus === 404 ||
         lastStatus === 503 ||
@@ -464,15 +532,21 @@ export async function analyzeYoutubeWithGemini(params: {
         lower.includes("limit: 0") ||
         lower.includes("not found"));
     if (canFallback) {
+      params.onFallback?.(currentModel, chain[i + 1], res.timedOut ? "slow" : "free_tier");
       continue;
     }
     break;
   }
 
   const lower = lastDetail.toLowerCase();
+  if (lastStatus === 408 || lower.includes("timeout")) {
+    throw new Error(
+      "Google Gemini phản hồi quá lâu cho video này. Hãy chọn model \"Gemini 3.5 Flash-Lite (Siêu nhanh)\" rồi thử lại.",
+    );
+  }
   if (lower.includes("limit: 0") || lower.includes("free tier") || lastStatus === 429) {
     throw new Error(
-      "API key của bạn đang ở gói Miễn phí và đã hết hạn mức tạm thời hoặc chưa bật thanh toán cho model này. Hãy chờ 1 phút rồi thử lại, hoặc bật Billing (Tier 1) trong Google AI Studio để dùng Gemini Neon không giới hạn.",
+      "API key của bạn đang ở gói Miễn phí và đã hết hạn mức tạm thời hoặc chưa bật thanh toán cho model này. Hãy chờ 1 phút rồi thử lại, hoặc bật Billing (Tier 1) trong Google AI Studio.",
     );
   }
   if (lower.includes("private") || lower.includes("unavailable") || lower.includes("youtube")) {

@@ -1352,16 +1352,21 @@ async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
   btnGeminiAutoGuitar.disabled = true;
   updateLinkRenderButtonState();
   geminiProgress.classList.remove("hidden");
-  geminiProgressFill.style.width = "18%";
-  geminiProgressText.textContent = `Đang gửi link YouTube cho ${modelMeta.id} nghe nhịp phách, tông, hợp âm & lời bài hát (thường mất 15–45 giây)...`;
+  geminiProgressFill.style.width = "12%";
+
+  let activeModelLabel: string = modelMeta.id;
+  let statusPrefix = `Đang gửi link YouTube cho ${activeModelLabel} nghe nhạc & đo nhịp`;
+  const t0 = performance.now();
+  geminiProgressText.textContent = `${statusPrefix} (0 giây)...`;
 
   geminiAbort = new AbortController();
-  const t0 = performance.now();
-  let fakePct = 18;
   const ticker = window.setInterval(() => {
-    fakePct = Math.min(78, fakePct + 3);
-    geminiProgressFill.style.width = `${fakePct}%`;
-  }, 1500);
+    const sec = Math.floor((performance.now() - t0) / 1000);
+    // Thanh tiến độ tăng mượt theo thời gian thực tới 80%
+    const pct = Math.min(80, Math.round(12 + (1 - Math.exp(-sec / 25)) * 68));
+    geminiProgressFill.style.width = `${pct}%`;
+    geminiProgressText.textContent = `${statusPrefix} (${sec} giây)...`;
+  }, 1000);
 
   try {
     const analyzed = await analyzeYoutubeWithGemini({
@@ -1370,19 +1375,23 @@ async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
       model,
       fallbackTitle: linkTitleInput.value.trim() || undefined,
       signal: geminiAbort.signal,
-      onFallback: (from, to) => {
-        geminiProgressText.textContent = `${from} chưa mở trên gói Miễn phí — đang tự chuyển sang ${to} (miễn phí)...`;
+      onFallback: (from, to, reason) => {
+        activeModelLabel = to;
+        statusPrefix =
+          reason === "slow"
+            ? `${from} phản hồi chậm — đang tự chuyển sang ${to} nhanh hơn`
+            : `${from} chưa mở trên gói Miễn phí — đang tự chuyển sang ${to} (miễn phí)`;
+        const sec = Math.floor((performance.now() - t0) / 1000);
+        geminiProgressText.textContent = `${statusPrefix} (${sec} giây)...`;
+        // Lưu ngay model mới để lần sau bấm không còn tốn thời gian thử lại model cũ
+        geminiModelSelect.value = to;
+        try {
+          localStorage.setItem("kg_gemini_model", to);
+        } catch {
+          // ignore
+        }
       },
     });
-
-    if (analyzed.fallbackFrom) {
-      geminiModelSelect.value = analyzed.modelUsed;
-      try {
-        localStorage.setItem("kg_gemini_model", analyzed.modelUsed);
-      } catch {
-        // ignore
-      }
-    }
 
     window.clearInterval(ticker);
     geminiProgressFill.style.width = "85%";
@@ -1704,6 +1713,7 @@ try {
   const savedModel = localStorage.getItem("kg_gemini_model");
   if (
     savedModel === "gemini-helium" ||
+    savedModel === "gemini-3.5-flash-lite" ||
     savedModel === "gemini-3.8-flash" ||
     savedModel === "gemini-4-neon"
   ) {
