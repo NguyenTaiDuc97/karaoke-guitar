@@ -1375,11 +1375,14 @@ async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
       model,
       fallbackTitle: linkTitleInput.value.trim() || undefined,
       signal: geminiAbort.signal,
+      onChars: (chars, m) => {
+        statusPrefix = `${m} đang trả hợp âm & lời (${chars} ký tự)`;
+      },
       onFallback: (from, to, reason) => {
         activeModelLabel = to;
         statusPrefix =
           reason === "slow"
-            ? `${from} phản hồi chậm — đang tự chuyển sang ${to} nhanh hơn`
+            ? `${from} chờ lâu / ngắt kết nối — đang tự chuyển sang ${to} nhanh hơn`
             : `${from} chưa mở trên gói Miễn phí — đang tự chuyển sang ${to} (miễn phí)`;
         const sec = Math.floor((performance.now() - t0) / 1000);
         geminiProgressText.textContent = `${statusPrefix} (${sec} giây)...`;

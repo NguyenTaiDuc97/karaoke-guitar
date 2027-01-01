@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildSongFromGeminiPayload,
   extractJsonFromModelText,
+  extractTextFromSseBuffer,
 } from "../../ai/geminiLinkAnalyzer";
 import { UnsupportedTimeSignatureError } from "../analyzer";
 import { generateBallad44Notes } from "../balladGenerator";
@@ -93,5 +94,18 @@ describe("Phân tích bài hát từ link YouTube bằng Gemini Neon", () => {
     expect(result.analysis.measures.slice(0, 4).map((m) => m.chord)).toEqual(["Am", "Dm", "G", "C"]);
     expect(result.timedLines).toHaveLength(2);
     expect(generateBallad44Notes(result.analysis.measures, 0).length).toBeGreaterThan(20);
+  });
+
+  it("ghép luồng SSE streamGenerateContent đúng và bỏ qua các phần suy nghĩ nội bộ (thought)", () => {
+    const sse = [
+      'data: {"candidates":[{"content":{"parts":[{"text":"suy nghi...","thought":true}]}}]}',
+      "",
+      'data: {"candidates":[{"content":{"parts":[{"text":"{\\"title\\":\\"Test\\","}]}}]}',
+      "",
+      'data: {"candidates":[{"content":{"parts":[{"text":"\\"bpm\\":80}"}]}}]}',
+      "",
+      "data: [DONE]",
+    ].join("\n");
+    expect(extractTextFromSseBuffer(sse)).toBe('{"title":"Test","bpm":80}');
   });
 });

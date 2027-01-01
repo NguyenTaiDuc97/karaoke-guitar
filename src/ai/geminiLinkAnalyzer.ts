@@ -347,16 +347,101 @@ export function buildSongFromGeminiPayload(
   };
 }
 
+/** Đọc toàn bộ luồng SSE từ streamGenerateContent?alt=sse và ghép lại phần text trả lời (bỏ qua thought parts). */
+async function readGeminiSseStream(
+  response: Response,
+  onChars?: (chars: number) => void,
+): Promise<string> {
+  if (!response.body) {
+    // Dự phòng nếu trình duyệt không hỗ trợ ReadableStream
+    const raw = await response.text();
+    return extractTextFromSseBuffer(raw);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let fullText = "";
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const jsonStr = trimmed.slice(5).trim();
+    if (!jsonStr || jsonStr === "[DONE]") return;
+    try {
+      const obj = JSON.parse(jsonStr) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
+      };
+      const parts = obj.candidates?.[0]?.content?.parts || [];
+      for (const p of parts) {
+        if (p.thought) continue;
+        if (typeof p.text === "string" && p.text.length > 0) {
+          fullText += p.text;
+          onChars?.(fullText.length);
+        }
+      }
+    } catch {
+      // Bỏ qua mảnh SSE chưa đầy đủ
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl = buffer.indexOf("\n");
+    while (nl >= 0) {
+      processLine(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+      nl = buffer.indexOf("\n");
+    }
+  }
+  if (buffer.trim()) {
+    processLine(buffer);
+  }
+  return fullText.trim();
+}
+
+export function extractTextFromSseBuffer(raw: string): string {
+  let out = "";
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const jsonStr = trimmed.slice(5).trim();
+    if (!jsonStr || jsonStr === "[DONE]") continue;
+    try {
+      const obj = JSON.parse(jsonStr) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
+      };
+      for (const p of obj.candidates?.[0]?.content?.parts || []) {
+        if (!p.thought && typeof p.text === "string") out += p.text;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return out.trim();
+}
+
 async function requestGeminiOnce(params: {
   youtubeUrl: string;
   apiKey: string;
   model: GeminiModelId;
   signal?: AbortSignal;
   fastHints?: boolean;
-}): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string; timedOut?: boolean }> {
-  const endpoint = `${GEMINI_ENDPOINT_BASE}/${params.model}:generateContent`;
+  onChars?: (chars: number) => void;
+}): Promise<
+  | { ok: true; text: string }
+  | { ok: false; status: number; detail: string; timedOut?: boolean; networkError?: boolean }
+> {
+  // Dùng streamGenerateContent?alt=sse để iOS Safari nhận dữ liệu liên tục, không bị cắt kết nối 60s ("Load failed")!
+  const endpoint = `${GEMINI_ENDPOINT_BASE}/${params.model}:streamGenerateContent?alt=sse`;
 
-  // Timeout riêng 65s cho mỗi model để không bị treo vô hạn trên mạng di động
+  // Timeout riêng 75s cho mỗi model để không bị treo vô hạn trên mạng di động
   const localAbort = new AbortController();
   let timedOut = false;
   const onParentAbort = () => localAbort.abort();
@@ -364,7 +449,7 @@ async function requestGeminiOnce(params: {
   const timeoutId = globalThis.setTimeout(() => {
     timedOut = true;
     localAbort.abort();
-  }, 65_000);
+  }, 75_000);
 
   const filePart: Record<string, unknown> = {
     file_data: {
@@ -379,7 +464,6 @@ async function requestGeminiOnce(params: {
   if (params.fastHints) {
     // Giảm 90% hình ảnh MV thừa (chỉ lấy 1 khung hình mỗi 10 giây), giữ nguyên 100% âm thanh bài hát!
     filePart.video_metadata = { fps: 0.1 };
-    // Giảm mức thinking xuống LOW để trả kết quả nhanh gấp 3–5 lần (không dùng cho flash-lite nếu không hỗ trợ)
     if (params.model !== "gemini-3.5-flash-lite") {
       generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
     }
@@ -416,14 +500,16 @@ async function requestGeminiOnce(params: {
       } catch {
         detail = await response.text().catch(() => "");
       }
-      // Nếu model không nhận video_metadata hoặc thinkingConfig (HTTP 400 không phải lỗi API key) -> tự thử lại bản tiêu chuẩn ngay
       const lower = detail.toLowerCase();
       if (
         params.fastHints &&
         response.status === 400 &&
         !lower.includes("api key") &&
         !lower.includes("api_key") &&
-        (lower.includes("thinking") || lower.includes("video_metadata") || lower.includes("fps") || lower.includes("unknown name"))
+        (lower.includes("thinking") ||
+          lower.includes("video_metadata") ||
+          lower.includes("fps") ||
+          lower.includes("unknown name"))
       ) {
         globalThis.clearTimeout(timeoutId);
         params.signal?.removeEventListener("abort", onParentAbort);
@@ -432,26 +518,22 @@ async function requestGeminiOnce(params: {
       return { ok: false, status: response.status, detail };
     }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-        finishReason?: string;
-      }>;
-    };
-    const text = (data.candidates?.[0]?.content?.parts || [])
-      .map((p) => p.text || "")
-      .join("\n")
-      .trim();
+    const text = await readGeminiSseStream(response, params.onChars);
     if (!text) {
-      const reason = data.candidates?.[0]?.finishReason || "EMPTY";
-      return { ok: false, status: 500, detail: `EMPTY_RESPONSE (${reason})` };
+      return { ok: false, status: 500, detail: "EMPTY_STREAM_RESPONSE" };
     }
     return { ok: true, text };
   } catch (err) {
     if (timedOut) {
-      return { ok: false, status: 408, detail: "TIMEOUT_65S", timedOut: true };
+      return { ok: false, status: 408, detail: "TIMEOUT_75S", timedOut: true };
     }
-    throw err;
+    // Nếu người dùng tự bấm Hủy thì giữ nguyên AbortError
+    if (params.signal?.aborted) {
+      throw err;
+    }
+    // Safari iOS ném "TypeError: Load failed", Chrome ném "Failed to fetch" khi mạng ngắt hoặc server đợi lâu
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, status: 0, detail: msg, networkError: true };
   } finally {
     globalThis.clearTimeout(timeoutId);
     params.signal?.removeEventListener("abort", onParentAbort);
@@ -465,6 +547,7 @@ export async function analyzeYoutubeWithGemini(params: {
   model: GeminiModelId;
   fallbackTitle?: string;
   signal?: AbortSignal;
+  onChars?: (chars: number, model: GeminiModelId) => void;
   onFallback?: (from: GeminiModelId, to: GeminiModelId, reason: "free_tier" | "slow") => void;
 }): Promise<GeminiAnalyzedSong> {
   const apiKey = params.apiKey.trim();
@@ -486,6 +569,7 @@ export async function analyzeYoutubeWithGemini(params: {
 
   let lastStatus = 0;
   let lastDetail = "";
+  let lastWasNetwork = false;
 
   for (let i = 0; i < chain.length; i++) {
     const currentModel = chain[i];
@@ -496,6 +580,7 @@ export async function analyzeYoutubeWithGemini(params: {
       model: currentModel,
       signal: params.signal,
       fastHints: true,
+      onChars: (chars) => params.onChars?.(chars, currentModel),
     });
 
     if (res.ok) {
@@ -513,6 +598,7 @@ export async function analyzeYoutubeWithGemini(params: {
 
     lastStatus = res.status;
     lastDetail = res.detail;
+    lastWasNetwork = Boolean(res.networkError);
     const lower = lastDetail.toLowerCase();
 
     if (lastStatus === 400 && (lower.includes("api key") || lower.includes("api_key"))) {
@@ -522,6 +608,7 @@ export async function analyzeYoutubeWithGemini(params: {
     const canFallback =
       i + 1 < chain.length &&
       (res.timedOut ||
+        res.networkError ||
         lastStatus === 408 ||
         lastStatus === 429 ||
         lastStatus === 403 ||
@@ -532,16 +619,20 @@ export async function analyzeYoutubeWithGemini(params: {
         lower.includes("limit: 0") ||
         lower.includes("not found"));
     if (canFallback) {
-      params.onFallback?.(currentModel, chain[i + 1], res.timedOut ? "slow" : "free_tier");
+      params.onFallback?.(
+        currentModel,
+        chain[i + 1],
+        res.timedOut || res.networkError ? "slow" : "free_tier",
+      );
       continue;
     }
     break;
   }
 
   const lower = lastDetail.toLowerCase();
-  if (lastStatus === 408 || lower.includes("timeout")) {
+  if (lastWasNetwork || lastStatus === 408 || lower.includes("timeout") || lower.includes("load failed")) {
     throw new Error(
-      "Google Gemini phản hồi quá lâu cho video này. Hãy chọn model \"Gemini 3.5 Flash-Lite (Siêu nhanh)\" rồi thử lại.",
+      'Kết nối tới Google Gemini bị ngắt vì chờ quá lâu hoặc mạng điện thoại chập chờn. Hãy chọn model "Gemini 3.5 Flash-Lite — Siêu nhanh" rồi bấm chạy lại (giữ màn hình điện thoại sáng trong lúc chạy).',
     );
   }
   if (lower.includes("limit: 0") || lower.includes("free tier") || lastStatus === 429) {
