@@ -14,21 +14,26 @@ import { applyLineTiming, normalizeNfc, TimedLyricLine } from "../audio/chordPro
 import { NOTE_NAMES_SHARP, parseChordSymbol } from "../audio/voicings";
 import { attachDetectedChords } from "../asr/autoLyrics";
 
-export type GeminiModelId = "gemini-4-neon" | "gemini-helium";
+export type GeminiModelId = "gemini-helium" | "gemini-3.8-flash" | "gemini-4-neon";
 
 export const GEMINI_MODELS: Record<
   GeminiModelId,
   { id: GeminiModelId; label: string; note: string }
 > = {
-  "gemini-4-neon": {
-    id: "gemini-4-neon",
-    label: "Gemini Neon (gemini-4-neon) — phân tích nhạc sâu nhất (cần key trả phí)",
-    note: "Yêu cầu API key đã bật thanh toán tại Google AI Studio.",
-  },
   "gemini-helium": {
     id: "gemini-helium",
-    label: "Gemini Helium (gemini-helium) — nhanh, dùng được key Miễn phí",
-    note: "Hỗ trợ gói miễn phí (tối đa 8 giờ video YouTube/ngày).",
+    label: "Gemini Helium — Miễn phí, nhanh (khuyên dùng)",
+    note: "Dùng được ngay với API key miễn phí (tối đa 8 giờ video YouTube/ngày).",
+  },
+  "gemini-3.8-flash": {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash — Miễn phí (dự phòng)",
+    note: "Hỗ trợ gói miễn phí khi Helium tạm quá tải.",
+  },
+  "gemini-4-neon": {
+    id: "gemini-4-neon",
+    label: "Gemini Neon — Phân tích sâu nhất (cần key trả phí)",
+    note: "Yêu cầu API key đã bật thanh toán tại Google AI Studio.",
   },
 };
 
@@ -61,6 +66,7 @@ export interface GeminiAnalyzedSong {
   analysis: SongAnalysis;
   timedLines: TimedLyricLine[];
   modelUsed: GeminiModelId;
+  fallbackFrom?: GeminiModelId;
   elapsedMs: number;
 }
 
@@ -319,28 +325,18 @@ export function buildSongFromGeminiPayload(
   };
 }
 
-/** Gọi trực tiếp Google Gemini API để phân tích video YouTube công khai. */
-export async function analyzeYoutubeWithGemini(params: {
-  youtubeVideoId: string;
+async function requestGeminiOnce(params: {
+  youtubeUrl: string;
   apiKey: string;
   model: GeminiModelId;
-  fallbackTitle?: string;
   signal?: AbortSignal;
-}): Promise<GeminiAnalyzedSong> {
-  const apiKey = params.apiKey.trim();
-  if (!apiKey) {
-    throw new Error("Bạn chưa nhập Gemini API Key. Hãy lấy key tại Google AI Studio rồi dán vào ô trên.");
-  }
-
-  const youtubeUrl = `https://www.youtube.com/watch?v=${params.youtubeVideoId}`;
+}): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
   const endpoint = `${GEMINI_ENDPOINT_BASE}/${params.model}:generateContent`;
-  const t0 = performance.now();
-
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
+      "x-goog-api-key": params.apiKey,
     },
     signal: params.signal,
     body: JSON.stringify({
@@ -349,7 +345,7 @@ export async function analyzeYoutubeWithGemini(params: {
           parts: [
             {
               file_data: {
-                file_uri: youtubeUrl,
+                file_uri: params.youtubeUrl,
               },
             },
             {
@@ -368,38 +364,12 @@ export async function analyzeYoutubeWithGemini(params: {
   if (!response.ok) {
     let detail = "";
     try {
-      const errJson = (await response.json()) as { error?: { message?: string; status?: string } };
+      const errJson = (await response.json()) as { error?: { message?: string } };
       detail = errJson.error?.message || "";
     } catch {
       detail = await response.text().catch(() => "");
     }
-    const lower = detail.toLowerCase();
-
-    if (response.status === 400 && (lower.includes("api key") || lower.includes("api_key"))) {
-      throw new Error("Gemini API Key không hợp lệ. Hãy kiểm tra lại key lấy từ Google AI Studio.");
-    }
-    if (
-      params.model === "gemini-4-neon" &&
-      (response.status === 403 ||
-        response.status === 404 ||
-        response.status === 429 ||
-        lower.includes("free tier") ||
-        lower.includes("billing") ||
-        lower.includes("paid"))
-    ) {
-      throw new Error(
-        `API key này chưa dùng được Gemini Neon (${detail || `HTTP ${response.status}`}). Gemini Neon cần bật thanh toán trên Google AI Studio — bạn có thể chọn "Gemini Helium (Miễn phí)" ở ô chọn model rồi bấm lại ngay!`,
-      );
-    }
-    if (response.status === 429) {
-      throw new Error("API key đang chạm giới hạn lượt gọi tạm thời. Chờ khoảng 30–60 giây rồi thử lại.");
-    }
-    if (lower.includes("private") || lower.includes("unavailable") || lower.includes("youtube")) {
-      throw new Error(
-        `Gemini không truy cập được video YouTube này (chỉ hỗ trợ video công khai). Chi tiết: ${detail || `HTTP ${response.status}`}`,
-      );
-    }
-    throw new Error(`Lỗi gọi Gemini API (HTTP ${response.status}): ${detail || "Không rõ nguyên nhân"}`);
+    return { ok: false, status: response.status, detail };
   }
 
   const data = (await response.json()) as {
@@ -408,21 +378,106 @@ export async function analyzeYoutubeWithGemini(params: {
       finishReason?: string;
     }>;
   };
-
-  const textParts = (data.candidates?.[0]?.content?.parts || [])
+  const text = (data.candidates?.[0]?.content?.parts || [])
     .map((p) => p.text || "")
     .join("\n")
     .trim();
-
-  if (!textParts) {
+  if (!text) {
     const reason = data.candidates?.[0]?.finishReason || "EMPTY";
-    throw new Error(`Gemini không trả về nội dung phân tích (lý do: ${reason}). Hãy thử lại hoặc đổi model.`);
+    return { ok: false, status: 500, detail: `EMPTY_RESPONSE (${reason})` };
+  }
+  return { ok: true, text };
+}
+
+/** Gọi trực tiếp Google Gemini API để phân tích video YouTube công khai (tự đổi sang model miễn phí nếu key ở Free Tier). */
+export async function analyzeYoutubeWithGemini(params: {
+  youtubeVideoId: string;
+  apiKey: string;
+  model: GeminiModelId;
+  fallbackTitle?: string;
+  signal?: AbortSignal;
+  onFallback?: (from: GeminiModelId, to: GeminiModelId) => void;
+}): Promise<GeminiAnalyzedSong> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new Error("Bạn chưa nhập Gemini API Key. Hãy lấy key tại Google AI Studio rồi dán vào ô trên.");
   }
 
-  const payload = extractJsonFromModelText(textParts);
-  return buildSongFromGeminiPayload(payload, {
-    fallbackTitle: params.fallbackTitle,
-    modelUsed: params.model,
-    elapsedMs: Math.round(performance.now() - t0),
-  });
+  const youtubeUrl = `https://www.youtube.com/watch?v=${params.youtubeVideoId}`;
+  const t0 = performance.now();
+
+  // Chuỗi dự phòng tự động: nếu chọn Neon nhưng key ở gói Miễn phí (limit: 0) -> tự sang Helium -> 3.8 Flash
+  const chain: GeminiModelId[] =
+    params.model === "gemini-4-neon"
+      ? ["gemini-4-neon", "gemini-helium", "gemini-3.8-flash"]
+      : params.model === "gemini-helium"
+        ? ["gemini-helium", "gemini-3.8-flash"]
+        : ["gemini-3.8-flash", "gemini-helium"];
+
+  let lastStatus = 0;
+  let lastDetail = "";
+
+  for (let i = 0; i < chain.length; i++) {
+    const currentModel = chain[i];
+    if (i > 0) {
+      params.onFallback?.(chain[i - 1], currentModel);
+    }
+
+    const res = await requestGeminiOnce({
+      youtubeUrl,
+      apiKey,
+      model: currentModel,
+      signal: params.signal,
+    });
+
+    if (res.ok) {
+      const payload = extractJsonFromModelText(res.text);
+      const built = buildSongFromGeminiPayload(payload, {
+        fallbackTitle: params.fallbackTitle,
+        modelUsed: currentModel,
+        elapsedMs: Math.round(performance.now() - t0),
+      });
+      if (currentModel !== params.model) {
+        built.fallbackFrom = params.model;
+      }
+      return built;
+    }
+
+    lastStatus = res.status;
+    lastDetail = res.detail;
+    const lower = lastDetail.toLowerCase();
+
+    // Key sai thì dừng ngay, không cần thử model khác
+    if (lastStatus === 400 && (lower.includes("api key") || lower.includes("api_key"))) {
+      throw new Error("Gemini API Key không hợp lệ. Hãy kiểm tra lại key lấy từ Google AI Studio.");
+    }
+
+    // Hết hạn mức / chưa hỗ trợ trên Free Tier / quá tải -> tự động thử model tiếp theo trong chuỗi
+    const canFallback =
+      i + 1 < chain.length &&
+      (lastStatus === 429 ||
+        lastStatus === 403 ||
+        lastStatus === 404 ||
+        lastStatus === 503 ||
+        lower.includes("quota") ||
+        lower.includes("free tier") ||
+        lower.includes("limit: 0") ||
+        lower.includes("not found"));
+    if (canFallback) {
+      continue;
+    }
+    break;
+  }
+
+  const lower = lastDetail.toLowerCase();
+  if (lower.includes("limit: 0") || lower.includes("free tier") || lastStatus === 429) {
+    throw new Error(
+      "API key của bạn đang ở gói Miễn phí và đã hết hạn mức tạm thời hoặc chưa bật thanh toán cho model này. Hãy chờ 1 phút rồi thử lại, hoặc bật Billing (Tier 1) trong Google AI Studio để dùng Gemini Neon không giới hạn.",
+    );
+  }
+  if (lower.includes("private") || lower.includes("unavailable") || lower.includes("youtube")) {
+    throw new Error("Gemini không truy cập được video YouTube này (chỉ hỗ trợ video ở chế độ Công khai).");
+  }
+  const shortDetail = lastDetail.replace(/\s+/g, " ").slice(0, 160);
+  throw new Error(`Không gọi được Gemini API (mã ${lastStatus}): ${shortDetail || "Vui lòng thử lại sau."}`);
 }

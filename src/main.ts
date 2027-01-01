@@ -1345,8 +1345,8 @@ async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
     void handleLoadLink();
   }
 
-  const model = (geminiModelSelect.value as GeminiModelId) || "gemini-4-neon";
-  const modelMeta = GEMINI_MODELS[model] || GEMINI_MODELS["gemini-4-neon"];
+  const model = (geminiModelSelect.value as GeminiModelId) || "gemini-helium";
+  const modelMeta = GEMINI_MODELS[model] || GEMINI_MODELS["gemini-helium"];
 
   isRunning = true;
   btnGeminiAutoGuitar.disabled = true;
@@ -1370,7 +1370,19 @@ async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
       model,
       fallbackTitle: linkTitleInput.value.trim() || undefined,
       signal: geminiAbort.signal,
+      onFallback: (from, to) => {
+        geminiProgressText.textContent = `${from} chưa mở trên gói Miễn phí — đang tự chuyển sang ${to} (miễn phí)...`;
+      },
     });
+
+    if (analyzed.fallbackFrom) {
+      geminiModelSelect.value = analyzed.modelUsed;
+      try {
+        localStorage.setItem("kg_gemini_model", analyzed.modelUsed);
+      } catch {
+        // ignore
+      }
+    }
 
     window.clearInterval(ticker);
     geminiProgressFill.style.width = "85%";
@@ -1441,9 +1453,12 @@ async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
 
     geminiProgressFill.style.width = "100%";
     geminiProgressText.textContent = "Hoàn tất! Đã tạo xong đệm Guitar 6 dây bám theo bài gốc.";
+    const fbNote = analyzed.fallbackFrom
+      ? ` (Key ở gói Miễn phí nên app tự chuyển từ ${analyzed.fallbackFrom} sang ${analyzed.modelUsed}).`
+      : "";
     showBanner(
       geminiNote,
-      `Đã phân tích bằng ${analyzed.modelUsed} và đánh xong đệm Guitar (${analyzed.analysis.measures.length} ô nhịp 4/4, ${analyzed.analysis.tempoBpm} BPM, tông ${analyzed.analysis.key}, ${analyzed.timedLines.length} câu lời) trong ${(nextState.metrics.totalMs / 1000).toFixed(1)} giây. Kéo xuống để nghe, sửa ô nhịp hoặc đổi tông -6..+6.`,
+      `Đã phân tích bằng ${analyzed.modelUsed} và đánh xong đệm Guitar (${analyzed.analysis.measures.length} ô nhịp 4/4, ${analyzed.analysis.tempoBpm} BPM, tông ${analyzed.analysis.key}, ${analyzed.timedLines.length} câu lời) trong ${(nextState.metrics.totalMs / 1000).toFixed(1)} giây.${fbNote} Kéo xuống để nghe, sửa ô nhịp hoặc đổi tông -6..+6.`,
     );
     resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
@@ -1687,7 +1702,11 @@ try {
   const savedKey = localStorage.getItem("kg_gemini_api_key");
   if (savedKey) geminiApiKeyInput.value = savedKey;
   const savedModel = localStorage.getItem("kg_gemini_model");
-  if (savedModel === "gemini-4-neon" || savedModel === "gemini-helium") {
+  if (
+    savedModel === "gemini-helium" ||
+    savedModel === "gemini-3.8-flash" ||
+    savedModel === "gemini-4-neon"
+  ) {
     geminiModelSelect.value = savedModel;
   }
 } catch {

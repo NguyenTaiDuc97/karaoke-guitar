@@ -912,4 +912,8 @@ kbd {
   font-size: 1.05rem;
   justify-content: center;
 }
+.alert {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 
