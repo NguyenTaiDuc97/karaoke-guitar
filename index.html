@@ -127,6 +127,66 @@
           <div class="yt-player-wrap hidden" id="yt-player-wrap">
             <div id="yt-player-host" class="yt-player-host"></div>
           </div>
+
+          <!-- ===== Phân tích thẳng link YouTube bằng Gemini Neon -> tự đánh đệm Guitar ===== -->
+          <div class="gemini-auto-box" id="gemini-auto-box">
+            <div class="gemini-auto-head">
+              <strong>⚡ Tự động đánh đệm Guitar từ link YouTube (Gemini Neon)</strong>
+              <span class="pill">1 chạm — không cần file nhạc</span>
+            </div>
+            <p class="dropzone-hint" style="margin: 0">
+              Gửi trực tiếp link YouTube công khai sang <strong>Google Gemini API</strong> để tự nghe nhịp phách (BPM), tông, hợp âm từng ô nhịp và lời bài hát, rồi tự đánh ra ngay bản đệm guitar 6 dây.
+            </p>
+
+            <div class="gemini-config-grid">
+              <label class="field">
+                <span>
+                  Gemini API Key
+                  <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="gemini-key-link">
+                    (Lấy key tại Google AI Studio ↗)
+                  </a>
+                </span>
+                <div class="gemini-key-row">
+                  <input
+                    type="password"
+                    id="gemini-api-key-input"
+                    class="text-input"
+                    placeholder="Dán API key (AIza...) — chỉ lưu trong máy bạn"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-gemini-key" title="Hiện hoặc ẩn API key">
+                    👁
+                  </button>
+                </div>
+              </label>
+
+              <label class="field">
+                <span>Chọn model Gemini</span>
+                <select id="gemini-model-select" class="text-input">
+                  <option value="gemini-4-neon" selected>Gemini Neon (chuẩn nhất — cần key trả phí)</option>
+                  <option value="gemini-helium">Gemini Helium (nhanh — dùng được key Miễn phí)</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="checkbox-label">
+              <input type="checkbox" id="gemini-rights-checkbox" />
+              <span><strong>Tôi có quyền sử dụng bài hát này</strong> (không trích âm thanh gốc vào sản phẩm)</span>
+            </label>
+
+            <button type="button" class="btn btn-primary btn-gemini-go" id="btn-gemini-auto-guitar">
+              ⚡ Phân tích nhịp, hợp âm &amp; tạo ngay đệm Guitar
+            </button>
+
+            <div class="auto-progress hidden" id="gemini-progress">
+              <div class="progress-bar-wrap"><div class="progress-bar-fill" id="gemini-progress-fill" style="width: 0%"></div></div>
+              <p class="progress-text" id="gemini-progress-text" role="status"></p>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-gemini-cancel">Hủy</button>
+            </div>
+            <div class="alert alert-error hidden" id="gemini-error" role="alert"></div>
+            <div class="alert alert-info hidden" id="gemini-note" role="status"></div>
+          </div>
         </section>
 
         <!-- 2. Nhập hợp âm và lời -->

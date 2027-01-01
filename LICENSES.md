@@ -11,6 +11,7 @@ Mọi mô hình AI, mẫu âm thanh guitar, phông chữ và thư viện JavaScr
 | Ghi lời tiếng Việt (mặc định) | **PhoWhisper base/small** của VinAI (`vinai/PhoWhisper-*`), bản ONNX `huuquyet/PhoWhisper-*` | **BSD-3-Clause** (mô hình gốc VinAI) | **Có** | Tải từ Hugging Face, ghim theo mã phiên bản. |
 | Lấy mốc từng chữ, lựa chọn đa ngữ | **Whisper ONNX** (`onnx-community/whisper-{tiny,base,small}_timestamped`) qua **Transformers.js** (`@huggingface/transformers` 3.8.1) | **MIT** (trọng số Whisper) / **Apache-2.0** (Transformers.js) | **Có** | Tải trực tiếp từ Hugging Face và lưu trong trình duyệt. |
 | Mẫu âm thanh Guitar mộc | 13 nốt đơn Acoustic Steel Guitar trích từ **FluidR3_GM.sf2** (`public/samples/guitar/guitar_*.ogg`, tổng ~316 KB) | **MIT** | **Có** | Copyright © 2000–2002, 2008 Frank Wen; © 2008 Toby Smithe. Giữ nguyên thông báo MIT tại `public/samples/guitar/LICENSE-FluidR3_GM.txt`. |
+| Phân tích link YouTube 1 chạm (tùy chọn) | **Google Gemini API** (`gemini-4-neon` trả phí / `gemini-helium` miễn phí) | **Google Gemini API Terms** (cho phép dùng thương mại) | **Có** | Người dùng tự nhập API key từ Google AI Studio (chỉ lưu trong `localStorage` của trình duyệt, gọi thẳng tới `generativelanguage.googleapis.com`). |
 | Phông chữ hiển thị tiếng Việt | **Be Vietnam Pro** (`public/fonts/BeVietnamPro-*.ttf`) | **SIL OFL 1.1** | **Có** | Hỗ trợ dấu tiếng Việt rõ nét; giữ nguyên `OFL.txt` đi kèm. |
 
 ## 2. Thư viện JavaScript / Web chạy trong trình duyệt

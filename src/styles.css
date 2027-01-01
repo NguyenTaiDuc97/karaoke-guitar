@@ -867,3 +867,49 @@ kbd {
 }
 .review-word.uncertain { background: #facc15; border-color: #facc15; color: #111; }
 .review-edit { width: 8em; font: inherit; font-size: 16px; min-height: 36px; border-radius: 8px; padding: 4px 8px; }
+
+/* ===== Phân tích link YouTube 1 chạm bằng Gemini Neon ===== */
+.gemini-auto-box {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(245, 185, 66, 0.1), rgba(30, 41, 59, 0.55));
+  border: 1px solid rgba(245, 185, 66, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gemini-auto-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gemini-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.gemini-key-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.gemini-key-row .text-input {
+  flex: 1;
+  min-width: 0;
+}
+.gemini-key-link {
+  color: var(--accent);
+  text-decoration: underline;
+  font-weight: 600;
+  margin-left: 4px;
+}
+.btn-gemini-go {
+  width: 100%;
+  min-height: 54px;
+  font-size: 1.05rem;
+  justify-content: center;
+}
+

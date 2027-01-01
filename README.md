@@ -15,6 +15,7 @@
 2. Chọn 1 trong 2 chế độ:
    - **Tab "Đưa file nhạc":** đưa file `MP3/WAV/M4A/OGG` bằng kéo thả, chọn file, `Ctrl+V`, hoặc bấm *"Chạy nhạc thử tự tạo"*. Tích xác nhận bản quyền và bấm **Bắt đầu**.
    - **Tab "Làm từ link (không cần file nhạc)":**
+     - **⚡ Tự động từ link YouTube bằng Gemini Neon (1 chạm):** dán link YouTube công khai + nhập Gemini API key lấy tại Google AI Studio (lưu riêng trong trình duyệt máy bạn) → chọn **Gemini Neon (`gemini-4-neon`)** hoặc **Gemini Helium (`gemini-helium`, miễn phí)** → bấm **Phân tích nhịp, hợp âm & tạo ngay đệm Guitar** để app tự nghe nhịp phách (BPM), tông, hợp âm từng ô nhịp, lời bài hát và dựng luôn bản đệm guitar 6 dây bám sát bài gốc.
      - **🎤 Tự lấy lời** (mục 2), không phải gõ hay dán:
        - *Từ file nhạc* (file bạn có quyền dùng): tách giọng → PhoWhisper tiếng Việt ghi lời → dò hợp âm, tông, BPM từ file và gắn vào đúng chữ.
        - *Hát theo*: **đeo tai nghe**, app chỉ thu micro trong lúc video YouTube phát trong khung chính thức (hoặc theo đồng hồ app) rồi ghi lời. Không thu âm thanh của video.

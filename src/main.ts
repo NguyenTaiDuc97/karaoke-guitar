@@ -4,6 +4,11 @@
  * Chế độ 2: Làm từ link (YouTube IFrame chính thức / link tải trực tiếp) + nhập [Hợp âm]lời + Gõ nhịp & Câu tiếp.
  */
 
+import {
+  analyzeYoutubeWithGemini,
+  GEMINI_MODELS,
+  GeminiModelId,
+} from "./ai/geminiLinkAnalyzer";
 import { clearAllCachedModels, getCachedModelsSummary } from "./ai/modelCache";
 import { SongAnalysis } from "./audio/analyzer";
 import { generateBallad44Notes, MeasureChord } from "./audio/balladGenerator";
@@ -134,6 +139,20 @@ const linkTimingWrap = $<HTMLDivElement>("link-timing-wrap");
 const linkTimingRows = $<HTMLDivElement>("link-timing-rows");
 const linkRightsCheckbox = $<HTMLInputElement>("link-rights-checkbox");
 const btnLinkRenderGuitar = $<HTMLButtonElement>("btn-link-render-guitar");
+
+// Gemini Neon 1-click YouTube analysis controls
+const geminiApiKeyInput = $<HTMLInputElement>("gemini-api-key-input");
+const btnToggleGeminiKey = $<HTMLButtonElement>("btn-toggle-gemini-key");
+const geminiModelSelect = $<HTMLSelectElement>("gemini-model-select");
+const geminiRightsCheckbox = $<HTMLInputElement>("gemini-rights-checkbox");
+const btnGeminiAutoGuitar = $<HTMLButtonElement>("btn-gemini-auto-guitar");
+const geminiProgress = $<HTMLDivElement>("gemini-progress");
+const geminiProgressFill = $<HTMLDivElement>("gemini-progress-fill");
+const geminiProgressText = $<HTMLParagraphElement>("gemini-progress-text");
+const btnGeminiCancel = $<HTMLButtonElement>("btn-gemini-cancel");
+const geminiError = $<HTMLDivElement>("gemini-error");
+const geminiNote = $<HTMLDivElement>("gemini-note");
+let geminiAbort: AbortController | null = null;
 
 // Shared Result controls
 const resultCard = $<HTMLElement>("result-card");
@@ -1275,6 +1294,177 @@ async function handleLinkRenderGuitar(): Promise<void> {
   }
 }
 
+async function handleGeminiAnalyzeAndRenderGuitar(): Promise<void> {
+  if (isRunning) return;
+  showBanner(geminiError, null);
+  showBanner(geminiNote, null);
+  showBanner(errorBanner, null);
+  showBanner(infoBanner, null);
+
+  const rawUrl = linkUrlInput.value.trim();
+  const cls = classifyInputLink(rawUrl);
+  if (cls.kind !== "youtube" || !cls.youtubeId) {
+    const msg =
+      cls.kind === "blocked_platform"
+        ? `Gemini API chỉ phân tích được link YouTube công khai (không hỗ trợ ${cls.platformName || "trang này"}). Hãy dán link YouTube hoặc dùng tab "Đưa file nhạc".`
+        : "Hãy dán một link YouTube công khai (youtube.com/watch?v=... hoặc youtu.be/...) vào ô ở trên trước.";
+    showBanner(geminiError, msg);
+    return;
+  }
+
+  const apiKey = geminiApiKeyInput.value.trim();
+  if (!apiKey) {
+    showBanner(
+      geminiError,
+      'Bạn chưa nhập Gemini API Key. Bấm "(Lấy key tại Google AI Studio ↗)" rồi dán key vào ô trên (chỉ dán 1 lần, lưu trên máy bạn).',
+    );
+    geminiApiKeyInput.focus();
+    return;
+  }
+
+  if (!geminiRightsCheckbox.checked && !linkRightsCheckbox.checked) {
+    showBanner(
+      geminiError,
+      'Vui lòng tích ô "Tôi có quyền sử dụng bài hát này" trước khi phân tích và tạo đệm Guitar.',
+    );
+    return;
+  }
+  geminiRightsCheckbox.checked = true;
+  linkRightsCheckbox.checked = true;
+
+  // Lưu API key & model vào máy người dùng để lần sau không cần nhập lại
+  try {
+    localStorage.setItem("kg_gemini_api_key", apiKey);
+    localStorage.setItem("kg_gemini_model", geminiModelSelect.value);
+  } catch {
+    // Bỏ qua nếu trình duyệt chặn localStorage
+  }
+
+  // Mở sẵn khung phát YouTube chính thức (không che/ẩn) để đối chiếu nghe cùng bản guitar
+  if (!ytController || !ytController.isReady()) {
+    void handleLoadLink();
+  }
+
+  const model = (geminiModelSelect.value as GeminiModelId) || "gemini-4-neon";
+  const modelMeta = GEMINI_MODELS[model] || GEMINI_MODELS["gemini-4-neon"];
+
+  isRunning = true;
+  btnGeminiAutoGuitar.disabled = true;
+  updateLinkRenderButtonState();
+  geminiProgress.classList.remove("hidden");
+  geminiProgressFill.style.width = "18%";
+  geminiProgressText.textContent = `Đang gửi link YouTube cho ${modelMeta.id} nghe nhịp phách, tông, hợp âm & lời bài hát (thường mất 15–45 giây)...`;
+
+  geminiAbort = new AbortController();
+  const t0 = performance.now();
+  let fakePct = 18;
+  const ticker = window.setInterval(() => {
+    fakePct = Math.min(78, fakePct + 3);
+    geminiProgressFill.style.width = `${fakePct}%`;
+  }, 1500);
+
+  try {
+    const analyzed = await analyzeYoutubeWithGemini({
+      youtubeVideoId: cls.youtubeId,
+      apiKey,
+      model,
+      fallbackTitle: linkTitleInput.value.trim() || undefined,
+      signal: geminiAbort.signal,
+    });
+
+    window.clearInterval(ticker);
+    geminiProgressFill.style.width = "85%";
+    geminiProgressText.textContent = `Đã dò xong (${analyzed.analysis.measures.length} ô nhịp 4/4, ${analyzed.analysis.tempoBpm} BPM, tông ${analyzed.analysis.key}). Đang đánh lại tiếng Guitar 6 dây thật...`;
+
+    // Điền toàn bộ kết quả vào Mục 2 & Mục 3 để anh sửa dễ dàng nếu muốn
+    toggleLocalClock(false);
+    setLocalClock(0);
+    linkTimedLines = analyzed.timedLines;
+    nextLineCursor = analyzed.timedLines.length;
+    chordsAreSuggested = false;
+    keySource = "detected";
+    linkKeySelect.value = analyzed.analysis.key;
+    linkBpmInput.value = String(analyzed.analysis.tempoBpm);
+    linkMeterSelect.value = "4";
+    tapTempoSub.textContent = `Gemini đã đo ${analyzed.analysis.tempoBpm} BPM (có thể bấm lại để chỉnh)`;
+    linkTitleInput.value = analyzed.title;
+    linkAuthorInput.value = analyzed.author;
+    if (analyzed.timedLines.length > 0) {
+      linkChordproInput.value = linesToChordPro(analyzed.timedLines);
+      syncParsedChordProFromTextarea();
+    }
+
+    // Dựng NGAY bản đệm Guitar 6 dây thật từ lưới ô nhịp bài gốc do Gemini phân tích!
+    const nextState: ActiveSessionState = {
+      projectId: `proj_gemini_${Date.now()}`,
+      title: analyzed.title,
+      author: analyzed.author,
+      sourceMode: "link",
+      analysis: analyzed.analysis,
+      timedLines: analyzed.timedLines.map((l) => ({ ...l })),
+      vocalsMono: null, // Không trích âm thanh gốc của YouTube — 100% tiếng guitar do app tạo
+      sampleRate: 44100,
+      transposeSemitones: 0,
+      metrics: {
+        backendLabel: `Gemini API (${analyzed.modelUsed}) + Guitar 6 dây Web Audio`,
+        modelLabel: `${analyzed.modelUsed} (YouTube URL)`,
+        modelSizeMb: 0,
+        modelFromCache: true,
+        modelLoadMs: 0,
+        separationMs: 0,
+        analysisMs: analyzed.elapsedMs,
+        decodeMs: 0,
+        guitarRenderMs: 0,
+        totalMs: 0,
+        workerPeakHeapMb: null,
+        mainPeakHeapMb: readMainHeapMb(),
+        crossOriginIsolated: window.crossOriginIsolated,
+        wasmThreads: 1,
+        audioDurationSec: analyzed.analysis.durationSec,
+        segmentsProcessed: analyzed.analysis.measures.length,
+        deviceMemoryGb: readDeviceMemoryGb(),
+      },
+      guitarBlobUrl: null,
+      compareBlobUrl: null,
+    };
+
+    const guitarMs = await renderGuitarAndBindPlayers(nextState);
+    nextState.metrics.guitarRenderMs = guitarMs;
+    nextState.metrics.totalMs = Math.round(performance.now() - t0);
+    nextState.metrics.mainPeakHeapMb = readMainHeapMb();
+
+    activeState = nextState;
+    transposeSelect.value = "0";
+    renderChordsTable(nextState.analysis.measures, 0);
+    renderMetricsPanel(nextState);
+    resultCard.classList.remove("hidden");
+
+    geminiProgressFill.style.width = "100%";
+    geminiProgressText.textContent = "Hoàn tất! Đã tạo xong đệm Guitar 6 dây bám theo bài gốc.";
+    showBanner(
+      geminiNote,
+      `Đã phân tích bằng ${analyzed.modelUsed} và đánh xong đệm Guitar (${analyzed.analysis.measures.length} ô nhịp 4/4, ${analyzed.analysis.tempoBpm} BPM, tông ${analyzed.analysis.key}, ${analyzed.timedLines.length} câu lời) trong ${(nextState.metrics.totalMs / 1000).toFixed(1)} giây. Kéo xuống để nghe, sửa ô nhịp hoặc đổi tông -6..+6.`,
+    );
+    resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) {
+    window.clearInterval(ticker);
+    geminiProgress.classList.add("hidden");
+    const msg =
+      err instanceof DOMException && err.name === "AbortError"
+        ? "Đã hủy yêu cầu phân tích Gemini."
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    showBanner(geminiError, msg);
+  } finally {
+    window.clearInterval(ticker);
+    geminiAbort = null;
+    isRunning = false;
+    btnGeminiAutoGuitar.disabled = false;
+    updateLinkRenderButtonState();
+  }
+}
+
 // ================= GẮN SỰ KIỆN =================
 
 tabFile.addEventListener("click", () => switchMode("file"));
@@ -1483,7 +1673,52 @@ linkKeySelect.addEventListener("change", () => {
 for (const el of [linkBpmInput, linkTitleInput, linkAuthorInput, linkMeterSelect]) {
   el.addEventListener("change", saveDraft);
 }
-linkRightsCheckbox.addEventListener("change", updateLinkRenderButtonState);
+linkRightsCheckbox.addEventListener("change", () => {
+  geminiRightsCheckbox.checked = linkRightsCheckbox.checked;
+  updateLinkRenderButtonState();
+});
+geminiRightsCheckbox.addEventListener("change", () => {
+  linkRightsCheckbox.checked = geminiRightsCheckbox.checked;
+  updateLinkRenderButtonState();
+});
+
+// Khôi phục Gemini API key & model đã lưu cục bộ trong trình duyệt máy người dùng
+try {
+  const savedKey = localStorage.getItem("kg_gemini_api_key");
+  if (savedKey) geminiApiKeyInput.value = savedKey;
+  const savedModel = localStorage.getItem("kg_gemini_model");
+  if (savedModel === "gemini-4-neon" || savedModel === "gemini-helium") {
+    geminiModelSelect.value = savedModel;
+  }
+} catch {
+  // Bỏ qua nếu localStorage bị khóa
+}
+
+geminiApiKeyInput.addEventListener("change", () => {
+  try {
+    const v = geminiApiKeyInput.value.trim();
+    if (v) localStorage.setItem("kg_gemini_api_key", v);
+    else localStorage.removeItem("kg_gemini_api_key");
+  } catch {
+    // ignore
+  }
+});
+geminiModelSelect.addEventListener("change", () => {
+  try {
+    localStorage.setItem("kg_gemini_model", geminiModelSelect.value);
+  } catch {
+    // ignore
+  }
+});
+btnToggleGeminiKey.addEventListener("click", () => {
+  const isPwd = geminiApiKeyInput.type === "password";
+  geminiApiKeyInput.type = isPwd ? "text" : "password";
+  btnToggleGeminiKey.textContent = isPwd ? "🙈" : "👁";
+});
+btnGeminiAutoGuitar.addEventListener("click", () => void handleGeminiAnalyzeAndRenderGuitar());
+btnGeminiCancel.addEventListener("click", () => {
+  geminiAbort?.abort();
+});
 
 // Dùng pointerdown cho 2 nút gõ nhịp & câu tiếp để không bị trễ cảm ứng trên điện thoại
 btnTapTempo.addEventListener("pointerdown", (e) => {

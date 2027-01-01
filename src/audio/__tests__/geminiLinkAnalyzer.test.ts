@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildSongFromGeminiPayload,
+  extractJsonFromModelText,
+} from "../../ai/geminiLinkAnalyzer";
+import { UnsupportedTimeSignatureError } from "../analyzer";
+import { generateBallad44Notes } from "../balladGenerator";
+import { linesToChordPro } from "../../asr/autoLyrics";
+
+describe("Phân tích bài hát từ link YouTube bằng Gemini Neon", () => {
+  it("bóc tách JSON ngay cả khi bọc markdown fence và dựng đủ ô nhịp + hợp âm + lời tiếng Việt", () => {
+    const raw = [
+      "```json",
+      JSON.stringify({
+        title: "Chiều Mưa Phố Nhỏ",
+        author: "Tác giả thử",
+        key: "C",
+        bpm: 80,
+        beatsPerMeasure: 4,
+        durationSec: 18,
+        measures: [
+          { startSec: 0, chord: "C" },
+          { startSec: 3, chord: "Am" },
+          { startSec: 6, chord: "F" },
+          { startSec: 9, chord: "G" },
+          { startSec: 12, chord: "C" },
+          { startSec: 15, chord: "G7" },
+        ],
+        lines: [
+          { startSec: 0.2, endSec: 5.8, text: "Chiều nay mưa rơi trên phố nhỏ" },
+          { startSec: 6.2, endSec: 11.8, text: "Dòng sông lặng trôi về bến vắng" },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    const parsed = extractJsonFromModelText(raw);
+    const result = buildSongFromGeminiPayload(parsed, {
+      modelUsed: "gemini-4-neon",
+      elapsedMs: 1200,
+    });
+
+    expect(result.title).toBe("Chiều Mưa Phố Nhỏ");
+    expect(result.analysis.key).toBe("C");
+    expect(result.analysis.tempoBpm).toBe(80);
+    expect(result.analysis.measures.map((m) => m.chord)).toEqual(["C", "Am", "F", "G", "C", "G7"]);
+    expect(result.timedLines).toHaveLength(2);
+    expect(linesToChordPro(result.timedLines)).toContain("[C]");
+    expect(linesToChordPro(result.timedLines)).toContain("[Am]");
+    expect(linesToChordPro(result.timedLines)).toContain("[F]");
+    expect(linesToChordPro(result.timedLines)).toContain("[G]");
+
+    // Kiểm tra luôn sinh nốt guitar 6 dây thật từ SongAnalysis của Gemini
+    const notes = generateBallad44Notes(result.analysis.measures, 0);
+    expect(notes.length).toBeGreaterThan(20);
+  });
+
+  it("báo lỗi rõ ràng khi Gemini nhận diện bài hát nhịp 3/4 không phải 4/4", () => {
+    expect(() =>
+      buildSongFromGeminiPayload(
+        {
+          title: "Bài Valse",
+          key: "G",
+          bpm: 96,
+          beatsPerMeasure: 3,
+          measures: [{ startSec: 0, chord: "G" }],
+        },
+        { modelUsed: "gemini-4-neon", elapsedMs: 500 },
+      ),
+    ).toThrow(UnsupportedTimeSignatureError);
+  });
+});
